@@ -33,8 +33,7 @@ and keep the underlying data current.
 ## Decisions
 - Personal, non-commercial use (required by the historical dataset).
 - Chances are given within 1 year, within 2 years and before retirement.
-- Default model is statistical; decision trees are selectable.
+- Default model is statistical (confirmed 2026-12-23); decision trees stay selectable.
 
 ## Open questions
 - Will it be published? That affects how rankings of named judges should be shown.
-- Should decision trees become the default? They test slightly better at 2 years and before retirement.
