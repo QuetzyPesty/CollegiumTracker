@@ -1,0 +1,9 @@
+[server]
+port = 3005
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

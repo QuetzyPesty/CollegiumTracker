@@ -1,218 +1,224 @@
-import streamlit as st
+"""Supreme Court elevation tracker. Reads the files written by update_data.py."""
+import json
+
 import pandas as pd
-from datetime import datetime
 import plotly.express as px
-import plotly.graph_objects as go
-import os
+import streamlit as st
 
-st.set_page_config(page_title="Indian HC Judges Elevation Tracker", page_icon="⚖️", layout="wide")
+from tracker.common import DATA
+from tracker.features import sanctioned_strength
 
-st.markdown("""
-<style>
-.main-header {font-size: 2.8rem; font-weight: 800; background: linear-gradient(90deg, #1f3a93 0%, #6a1b9a 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent;}
-.metric-card {background: linear-gradient(135deg, #f5f7fa 0%, #e4e8f0 100%); padding: 1.2rem; border-radius: 0.8rem; border-left: 5px solid #1f3a93; box-shadow: 0 2px 8px rgba(0,0,0,0.05);}
-.judge-card {background: white; padding: 1.5rem; border-radius: 1rem; box-shadow: 0 4px 12px rgba(0,0,0,0.08); border: 1px solid #e0e0e0;}
-</style>
-""", unsafe_allow_html=True)
+st.set_page_config(page_title="Collegium Tracker", page_icon="⚖️", layout="wide")
 
-CURRENT_DATE = datetime.now()
-DATA_FILE = "judges_data_enriched.csv"
+MODELS = {"Statistical (default)": ("statistical", "p"), "Decision trees": ("trees", "t")}
+HORIZONS = {"Within 1 year": "y1", "Within 2 years": "y2", "Before retirement": "ever"}
 
-def safe_parse_date(date_str):
-    try:
-        if pd.isna(date_str) or not isinstance(date_str, str) or date_str.strip() in ('', '--', 'nan'): return None
-        return datetime.strptime(date_str.strip(), "%Y-%m-%d")
-    except: return None
 
 @st.cache_data
-def load_data():
-    if not os.path.exists(DATA_FILE):
-        st.error(f"❌ '{DATA_FILE}' not found. Please run `clean_and_enrich.py` first.")
-        st.stop()
-    df = pd.read_csv(DATA_FILE)
-    df['Date of retirement'] = pd.to_datetime(df['Date of retirement'], errors='coerce').dt.strftime('%d %b %Y')
-    return df
+def load(stamp):
+    scores = pd.read_csv(DATA / "scores.csv", parse_dates=["appointed", "retires", "cj_since", "permanent"])
+    bench = pd.read_csv(DATA / "sc_bench.csv", parse_dates=["appointed", "retires"])
+    courts = pd.read_csv(DATA / "courts.csv")
+    report = json.loads((DATA / "model_report.json").read_text())
+    community = pd.read_csv(DATA / "community.csv")
+    asof = json.loads((DATA / "asof.json").read_text())
+    return scores, bench, courts, report, community, asof
 
-def calculate_advanced_scores(row):
-    ret_date = safe_parse_date(row.get('Date of retirement'))
-    addl_date = safe_parse_date(row.get('Date of Appointment as Addl. Judge'))
-    pmt_date = safe_parse_date(row.get('Date of Appointment As Pmt. Judge'))
-    
-    remarks = str(row.get('Remarks', '')).upper()
-    is_cj = 'CJ' in remarks
-    is_permanent = pmt_date is not None
-    years_left = (ret_date - CURRENT_DATE).days / 365.25 if ret_date else None
-    seniority = (CURRENT_DATE - addl_date).days / 365.25 if addl_date else 0.0
-    
-    # --- SC ELEVATION SCORE ---
-    sc_bd = {'base': 10, 'permanent': 30 if is_permanent else 0, 'cj': 25 if is_cj else 0}
-    
-    if years_left is not None:
-        if years_left > 5: sc_bd['years_left'] = 35
-        elif 3 <= years_left <= 5: sc_bd['years_left'] = 20
-        elif 1 <= years_left < 3: sc_bd['years_left'] = 5
-        else: sc_bd['years_left'] = -10
-        
-    sc_bd['seniority'] = min(int(seniority) * 2, 20) if seniority > 0 else 0
-    
-    # NEW: Collegium Dynamics
-    sc_judges_from_hc = int(row.get('SC_Judges_From_Same_HC', 0))
-    if sc_judges_from_hc >= 3: sc_bd['hc_quota_penalty'] = -20
-    elif sc_judges_from_hc <= 1: sc_bd['hc_quota_bonus'] = 15
-    else: sc_bd['hc_quota_bonus'] = 0
-    
-    rank = int(row.get('Rank_in_HC', 99))
-    if rank <= 3: sc_bd['rank_bonus'] = 15
-    elif rank <= 10: sc_bd['rank_bonus'] = 5
-    else: sc_bd['rank_bonus'] = 0
-    
-    # NEW: Diversity
-    sc_bd['diversity'] = 10 if str(row.get('Gender', '')).upper() == 'F' else 0
-    
-    # NEW: Veto
-    veto = str(row.get('Veto_Flag', 'None')).strip().lower()
-    if veto == 'major': sc_bd['veto'] = -100 # Hard floor to 0 later
-    elif veto == 'minor': sc_bd['veto'] = -30
-    else: sc_bd['veto'] = 0
-    
-    sc_total = sum(sc_bd.values())
-    sc_total = max(0, min(100, sc_total))
-    
-    # --- ADDL -> PMT SCORE ---
-    if is_permanent:
-        pmt_total = 'N/A'
-    else:
-        pmt_bd = {'base': 20, 'years_as_addl': min(int(seniority) * 15, 45) if seniority > 0 else 0}
-        vacancy_rate = float(row.get('HC_Vacancy_Rate', 0.25))
-        if vacancy_rate > 0.30: pmt_bd['vacancy_urgency'] = 20 # High vacancy = push to regularize locally
-        else: pmt_bd['vacancy_urgency'] = 0
-        if years_left is not None and years_left < 1.5: pmt_bd['retirement_urgency'] = 30
-        else: pmt_bd['retirement_urgency'] = 0
-        pmt_total = max(0, min(100, sum(pmt_bd.values())))
-        
-    return {
-        'SC_Score': int(sc_total), 'Pmt_Score': pmt_total, 'Breakdown': sc_bd,
-        'Years_Left': years_left, 'Seniority_Years': seniority, 'Is_CJ': is_cj,
-        'CJI_Prob': int(row.get('CJI_Probability', 0))
+
+@st.cache_data
+def factors(kind, horizon, stamp):
+    return pd.read_csv(DATA / f"factors_{kind}_{horizon}.csv").set_index("name")
+
+
+if not (DATA / "scores.csv").exists():
+    st.error("No data yet. Run `python update_data.py` first.")
+    st.stop()
+
+STAMP = (DATA / "model_report.json").stat().st_mtime
+scores, bench, courts, report, community, asof = load(STAMP)
+today = pd.Timestamp(report["scored_on"])
+
+st.title("⚖️ Collegium Tracker")
+st.caption(f"Sitting High Court judges and their estimated chance of reaching the Supreme Court. "
+           f"Data collected {asof['collected']}. Estimates from public records, not predictions of merit "
+           f"and not official.")
+
+model_name = st.sidebar.radio("Model", list(MODELS), help="Both are tested on the Accuracy tab.")
+kind, prefix = MODELS[model_name]
+
+
+def pct(x):
+    return "<1%" if x < 0.01 else f"{x:.0%}"
+
+
+tab_rank, tab_judge, tab_compare, tab_courts, tab_collegium, tab_accuracy = st.tabs(
+    ["Rankings", "Judge", "Compare", "High Courts", "Collegium & vacancies", "Accuracy"])
+
+with tab_rank:
+    c1, c2, c3, c4 = st.columns([2, 2, 1, 1])
+    horizon_label = c1.selectbox("Rank by", list(HORIZONS), index=1)
+    court_pick = c2.multiselect("Parent High Court", sorted(scores.parent_hc.unique()))
+    only_women = c3.checkbox("Women only")
+    only_cj = c4.checkbox("Chief Justices only")
+    c5, c6 = st.columns(2)
+    query = c5.text_input("Search by name")
+    min_years = c6.slider("At least this many years before retirement", 0.0, 10.0, 0.0, 0.5)
+
+    view = scores
+    if court_pick:
+        view = view[view.parent_hc.isin(court_pick)]
+    if only_women:
+        view = view[view.female == 1]
+    if only_cj:
+        view = view[view.cj_since.notna()]
+    if query:
+        view = view[view["name"].str.contains(query, case=False, regex=False)]
+    view = view[view.yrs_left >= min_years].sort_values(f"{prefix}_{HORIZONS[horizon_label]}", ascending=False)
+
+    table = pd.DataFrame({
+        "Judge": view["name"],
+        "Parent HC": view.parent_hc,
+        "Sitting at": view.current_hc,
+        **{label: view[f"{prefix}_{h}"] * 100 for label, h in HORIZONS.items()},
+        "All-India seniority": view.ais,
+        "Years left": view.yrs_left.round(1),
+        "Chief Justice": view.cj_since.notna(),
+        "Gender": view.female.map({1: "Woman", 0: "Man"}),
+        "From": view.source.fillna("Unknown"),
+    })
+    st.write(f"{len(view)} of {len(scores)} judges")
+    st.dataframe(table, hide_index=True, width="stretch", height=560, column_config={
+        label: st.column_config.NumberColumn(format="%.0f%%") for label in HORIZONS})
+    st.download_button("Download this list (CSV)", table.to_csv(index=False), "elevation_estimates.csv")
+
+names = scores.sort_values(f"{prefix}_y2", ascending=False)["name"].tolist()
+
+
+def facts(j):
+    known = community[community["name"] == j["name"]]
+    cj = j.cj_since.strftime("%d %b %Y") if pd.notna(j.cj_since) else ("Acting" if j.acting_cj else "No")
+    rows = {
+        "Parent High Court": j.parent_hc,
+        "Sitting at": j.current_hc,
+        "All-India seniority": f"{j.ais}",
+        "Seniority within parent High Court": f"{int(j.phc_rank)}",
+        "First appointed": j.appointed.strftime("%d %b %Y"),
+        "Made permanent": j.permanent.strftime("%d %b %Y") if pd.notna(j.permanent) else
+                          ("Still Additional" if j.additional else "Unknown"),
+        "Retires (High Court)": j.retires.strftime("%d %b %Y"),
+        "Chief Justice since": cj,
+        "Gender": "Woman" if j.female else "Man",
+        "Came from": j.source if pd.notna(j.source) else "Unknown",
+        "Caste / community": f"{known.community.iloc[0]} ([source]({known.source_url.iloc[0]}))"
+                             if len(known) else "Not publicly reported",
     }
+    return "\n".join(f"- **{k}:** {v}" for k, v in rows.items())
 
-def main():
-    st.markdown('<p class="main-header">⚖️ Indian High Court Judges Elevation Tracker</p>', unsafe_allow_html=True)
-    st.info("📌 **Collegium Context**: Projected Supreme Court vacancies (2024-2026): ~6-8. Regional balance and diversity are heavily weighted in current elevation cycles.")
-    
-    df = load_data()
-    
-    # Enrich with scores
-    enriched = []
-    for _, row in df.iterrows():
-        scores = calculate_advanced_scores(row)
-        enriched.append({**row.to_dict(), **scores})
-    enriched_df = pd.DataFrame(enriched)
-    
-    tab1, tab2, tab3, tab4 = st.tabs(["📊 Overview & CJI Pipeline", "🔍 Judge Deep Dive", "⚔️ Compare Judges", "📋 Full Database"])
-    
-    with tab1:
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Total Active HC Judges", len(enriched_df))
-        col2.metric("Avg. SC Elevation Score", f"{enriched_df['SC_Score'].mean():.1f}/100")
-        col3.metric("High CJI Pipeline Candidates", len(enriched_df[enriched_df['CJI_Prob'] >= 40]))
-        
-        st.subheader("👑 Top CJI Pipeline Candidates")
-        cji_top = enriched_df.nlargest(8, 'CJI_Prob')
-        fig = px.bar(cji_top, x='CJI_Prob', y='Name', color='High Court', orientation='h', text='CJI_Prob')
-        fig.update_layout(yaxis={'categoryorder':'total ascending'}, height=400)
-        st.plotly_chart(fig, use_container_width=True)
 
-    with tab2:
-        st.subheader("🔍 Single Judge Deep Dive")
-        judge_names = sorted(enriched_df['Name'].dropna().unique().tolist())
-        selected = st.selectbox("Search Judge", judge_names, placeholder="Type a name...")
-        
-        if selected:
-            j = enriched_df[enriched_df['Name'] == selected].iloc[0]
-            sc_color = '#28a745' if j['SC_Score'] >= 70 else '#ffc107' if j['SC_Score'] >= 50 else '#dc3545'
-            
-            st.markdown(f"""
-            <div class='judge-card'>
-                <div style='display:flex;justify-content:space-between;flex-wrap:wrap;'>
-                    <div>
-                        <h2 style='margin:0;color:#1f3a93;'>{j['Name']}</h2>
-                        <p style='margin:0.3rem 0;color:#666;'>{j['High Court']} • Rank #{j['Rank_in_HC']} in HC • {j['Gender']}</p>
-                        <p style='margin:0;color:#888;'>{j['Remarks']}</p>
-                    </div>
-                    <div style='text-align:right;'>
-                        <div style='font-size:3rem;font-weight:bold;color:{sc_color};'>{j['SC_Score']}</div>
-                        <div style='font-size:0.9rem;color:#666;'>SC Elevation Score</div>
-                        <div style='font-size:1.2rem;font-weight:bold;color:#6a1b9a;'>CJI Pipeline: {j['CJI_Prob']}/100</div>
-                    </div>
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-            
-            col_a, col_b = st.columns(2)
-            with col_a:
-                st.markdown("#### 🧮 SC Elevation Breakdown")
-                bd = j['Breakdown']
-                factors = [
-                    ("Base Probability", bd.get('base', 0), 40, "Starting baseline."),
-                    ("Permanent Status", bd.get('permanent', 0), 30, "Permanent judges prioritized."),
-                    ("Chief Justice", bd.get('cj', 0), 25, "Administrative experience valued."),
-                    ("Years to Retirement", max(bd.get('years_left', 0), 0), 35, "Sweet spot: 3-5 years."),
-                    ("Seniority", bd.get('seniority', 0), 20, "2 pts per year, max 20."),
-                    ("HC Quota Dynamics", bd.get('hc_quota_bonus', 0) + bd.get('hc_quota_penalty', 0), 20, f"SC judges from this HC: {j['SC_Judges_From_Same_HC']}"),
-                    ("Rank in HC", bd.get('rank_bonus', 0), 15, f"Current seniority rank: #{j['Rank_in_HC']}"),
-                    ("Diversity Bonus", bd.get('diversity', 0), 10, "Gender diversity push."),
-                    ("Veto / Controversy", bd.get('veto', 0), 0, f"Flag: {j['Veto_Flag']}")
-                ]
-                for name, val, max_val, reason in factors:
-                    if max_val == 0: max_val = 30 # For display scaling
-                    pct = (val / max_val) * 100 if max_val > 0 else 0
-                    color = '#28a745' if val >= max_val*0.7 else '#ffc107' if val >= max_val*0.4 else '#dc3545'
-                    if val == 0 and name != "Veto / Controversy": color = '#ccc'
-                    st.markdown(f"**{name}**: +{val} <span style='color:#888;font-size:0.85rem;'>({reason})</span><div style='background:#e0e0e0;border-radius:5px;height:8px;'><div style='background:{color};width:{pct}%;height:8px;'></div></div>", unsafe_allow_html=True)
-            
-            with col_b:
-                st.markdown("#### 📋 Collegium Dynamics Context")
-                st.markdown(f"""
-                - **HC Vacancy Rate**: {j['HC_Vacancy_Rate']*100:.0f}% 
-                  *(>30% vacancy heavily incentivizes local Permanent elevation over SC elevation)*
-                - **SC Judges from this HC**: {j['SC_Judges_From_Same_HC']} 
-                  *(≥3 triggers 'quota fatigue' penalty)*
-                - **Gender**: {j['Gender']} 
-                  *(Female candidates receive +10 diversity weighting in tie-breakers)*
-                - **Veto Flag**: {j['Veto_Flag']} 
-                  *(Major adverse remarks = automatic 0 score)*
-                """)
-                if j['Pmt_Score'] != 'N/A':
-                    st.markdown(f"**Additional → Permanent Urgency Score**: **{j['Pmt_Score']}/100**")
+def factor_chart(name, horizon):
+    row = factors(kind, horizon, STAMP).loc[name]
+    row = row[row.abs() > 0.02].sort_values()
+    fig = px.bar(x=row.values, y=row.index, orientation="h",
+                 color=["Raises" if v > 0 else "Lowers" for v in row.values],
+                 color_discrete_map={"Raises": "#2e7d32", "Lowers": "#c62828"},
+                 labels={"x": "Effect on the odds, against the average sitting judge", "y": "", "color": ""})
+    fig.update_layout(height=380, margin=dict(l=0, r=0, t=10, b=0))
+    fig.update_yaxes(categoryorder="array", categoryarray=list(row.index))
+    return fig
 
-    with tab3:
-        st.subheader("⚔️ Head-to-Head Comparison")
-        c1, c2 = st.columns(2)
-        j1_name = c1.selectbox("Judge 1", judge_names, index=0, key="c1")
-        j2_name = c2.selectbox("Judge 2", judge_names, index=min(1, len(judge_names)-1), key="c2")
-        
-        if j1_name != j2_name:
-            j1 = enriched_df[enriched_df['Name'] == j1_name].iloc[0]
-            j2 = enriched_df[enriched_df['Name'] == j2_name].iloc[0]
-            
-            st.markdown(f"### 🏆 Winner: **{j1_name if j1['SC_Score'] > j2['SC_Score'] else j2_name}** (Score: {max(j1['SC_Score'], j2['SC_Score'])} vs {min(j1['SC_Score'], j2['SC_Score'])})")
-            
-            comp_data = pd.DataFrame([
-                {"Factor": "SC Elevation Score", j1_name: j1['SC_Score'], j2_name: j2['SC_Score']},
-                {"Factor": "CJI Pipeline Score", j1_name: j1['CJI_Prob'], j2_name: j2['CJI_Prob']},
-                {"Factor": "Rank in HC", j1_name: j1['Rank_in_HC'], j2_name: j2['Rank_in_HC']},
-                {"Factor": "Years to Retirement", j1_name: f"{j1['Years_Left']:.1f}" if j1['Years_Left'] else "N/A", j2_name: f"{j2['Years_Left']:.1f}" if j2['Years_Left'] else "N/A"},
-                {"Factor": "SC Judges from HC", j1_name: j1['SC_Judges_From_Same_HC'], j2_name: j2['SC_Judges_From_Same_HC']}
-            ])
-            st.dataframe(comp_data, use_container_width=True, hide_index=True)
 
-    with tab4:
-        st.subheader("📋 Full Database")
-        display = enriched_df[['Name', 'High Court', 'Rank_in_HC', 'Gender', 'Date of retirement', 'SC_Score', 'CJI_Prob', 'Veto_Flag']].copy()
-        display['SC_Score'] = display['SC_Score'].astype(str) + '%'
-        display['CJI_Prob'] = display['CJI_Prob'].astype(str) + '%'
-        st.dataframe(display, use_container_width=True, height=600, hide_index=True)
+with tab_judge:
+    picked = st.selectbox("Judge", names)
+    j = scores[scores["name"] == picked].iloc[0]
+    st.subheader(picked)
+    for col, (label, h) in zip(st.columns(3), HORIZONS.items()):
+        col.metric(label, pct(j[f"{prefix}_{h}"]))
+    left, right = st.columns([2, 3])
+    left.markdown(facts(j))
+    with right:
+        which = st.radio("Explain", ["Within 2 years", "Before retirement"], horizontal=True)
+        st.plotly_chart(factor_chart(picked, HORIZONS[which]), width="stretch")
+        st.caption("Factors overlap (seniority and Chief Justice status move together), so read them as "
+                   "how the model weighs this judge, not as causes.")
+    st.caption("Sources: [Law Inc](https://law-inc.in/all-india-seniority.html) (seniority, retirement), "
+               "[OneCourt](https://onecourt.in/High_Court_Judges) (permanent date, Bar or Service).")
 
-if __name__ == "__main__":
-    main()
+with tab_compare:
+    a, b = st.columns(2)
+    first = a.selectbox("First judge", names, index=0)
+    second = b.selectbox("Second judge", names, index=1)
+    for col, name in ((a, first), (b, second)):
+        j = scores[scores["name"] == name].iloc[0]
+        for label, h in HORIZONS.items():
+            col.metric(label, pct(j[f"{prefix}_{h}"]))
+        col.markdown(facts(j))
+
+with tab_courts:
+    seats = bench.parent_hc.value_counts()
+    strength = sanctioned_strength(today)
+    parents = scores.parent_hc.value_counts()
+    by_court = courts.set_index("court")
+    by_court["judges from this HC"] = parents
+    by_court["on Supreme Court"] = seats.reindex(by_court.index).fillna(0).astype(int)
+    by_court["proportional share"] = (by_court["judges from this HC"] / len(scores) * strength).round(1)
+    by_court["above (+) or below (-) share"] = (by_court["on Supreme Court"] - by_court["proportional share"]).round(1)
+    best = scores.sort_values(f"{prefix}_y2", ascending=False).groupby("parent_hc").first()
+    by_court["leading candidate"] = best["name"]
+    by_court["their 2-year chance"] = best[f"{prefix}_y2"].map(pct)
+    by_court = by_court.rename(columns={"sanctioned": "sanctioned HC posts", "working": "judges sitting there"})
+    st.dataframe(by_court.rename_axis("High Court").sort_values("above (+) or below (-) share"),
+                 width="stretch", height=900)
+    st.caption("Proportional share is this tracker's yardstick (share of sitting High Court judges times "
+               "Supreme Court strength). It is not an official quota.")
+
+with tab_collegium:
+    serving = bench.sort_values(["appointed", "rank"])
+    st.subheader("Current collegium for Supreme Court appointments")
+    st.dataframe(serving.head(5)[["name", "parent_hc", "appointed", "retires"]].rename(columns={
+        "name": "Judge", "parent_hc": "Parent HC", "appointed": "On Supreme Court since", "retires": "Retires"}),
+        hide_index=True, width="stretch",
+        column_config={c: st.column_config.DateColumn() for c in ("On Supreme Court since", "Retires")})
+    st.write(f"Supreme Court: {len(bench)} sitting of {strength} posts.")
+    st.subheader("Vacancies from retirements, next three years")
+    rows = []
+    for r in bench[(bench.retires > today) & (bench.retires <= today + pd.DateOffset(years=3))] \
+            .sort_values("retires").itertuples():
+        after = serving[serving.retires > r.retires].head(5)
+        rows.append({"Date": r.retires.date(), "Retiring": r.name,
+                     "Parent HC": r.parent_hc if pd.notna(r.parent_hc) else "Bar",
+                     "Collegium just after": ", ".join(after["name"].str.replace("Justice ", "")),
+                     "Their parent HCs": ", ".join(after.parent_hc.fillna("Bar"))})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption("Future collegiums assume no early exits; judges appointed later would be junior to these.")
+
+with tab_accuracy:
+    st.subheader("How well this has worked on years the model had not seen")
+    results = report["models"][kind]
+    lines = []
+    for label, h in HORIZONS.items():
+        r = results[h]
+        for who, key in ((model_name, "model"), ("Seniority only", "baseline")):
+            m = r[key]
+            lines.append({"Question": label, "Method": who,
+                          "Test years": f"{r['test_years'][0]}–{r['test_years'][-1]}",
+                          "Elevated judges found in top 20": f"{m['found_in_top20']:.0%}",
+                          "Found in top 50": f"{m['found_in_top50']:.0%}",
+                          "Ranking score (AUC, 0.5 = chance)": f"{m['auc']:.3f}"})
+    st.dataframe(pd.DataFrame(lines), hide_index=True, width="stretch")
+    st.subheader("Does a stated chance come true that often?")
+    which = st.selectbox("Question", list(HORIZONS), index=1)
+    cal = pd.DataFrame(results[HORIZONS[which]]["calibration"])
+    st.dataframe(pd.DataFrame({"Average chance stated": cal.predicted.map(pct),
+                               "Share actually elevated": cal.actual.map(pct), "Cases": cal.rows}),
+                 hide_index=True, width="stretch")
+    st.markdown("""
+**Read the numbers with these limits**
+- High estimates have run optimistic: check the last rows of the table above.
+- Training history ends in 2022, the latest year the historical dataset covers completely.
+- About 45% of past judges have no published birth date; their retirement date is assumed.
+- The model knows nothing about judgments, integrity concerns, government objections or private consultations.
+- Caste, religion and region within a state are not modelled.
+
+History: TCPD Judiciary (TCPD-IJD), 1950–2021, Trivedi Centre for Political Data, Ashoka University
+(non-commercial use), and Wikipedia's lists of Supreme Court judges.
+""")
