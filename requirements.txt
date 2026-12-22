@@ -6,6 +6,5 @@ plotly
 requests
 beautifulsoup4
 lxml
-pytest
 duckdb
 pyarrow

@@ -6,75 +6,99 @@ const errors = [];
 
 test.beforeAll(async ({ browser }) => {
   page = await browser.newPage();
-  page.on('console', m => m.type() === 'error' && errors.push(m.text()));
+  // Opening a page address directly makes Streamlit probe under that path, get a 404 and fall back.
+  const probe = /\/_stcore\/(health|host-config)$/;
+  page.on('console', m => m.type() === 'error' && !probe.test(m.location().url) && errors.push(m.text()));
   page.on('pageerror', e => errors.push(e.message));
   await page.goto('/');
 });
 
-const panel = () => page.getByRole('tabpanel').filter({ visible: true });
-const openTab = name => page.getByRole('tab', { name }).click();
+const main = () => page.getByTestId('stMain');
+const nav = name => page.getByRole('link', { name, exact: true }).click();
+const heading = name => expect(page.getByRole('heading', { name })).toBeVisible();
+const count = () => main().getByText(/^\d+ of \d{3} judges$/);
 const noAppError = () => expect(page.getByTestId('stException')).toHaveCount(0);
 
-test('loads the rankings (SPEC 1)', async () => {
-  await expect(page.getByRole('heading', { name: /Collegium Tracker/ })).toBeVisible();
-  await expect(panel().getByText(/^\d{3} of \d{3} judges$/)).toBeVisible();
+test('overview shows headline numbers and leading candidates (SPEC 1)', async () => {
+  await heading(/Collegium Tracker/);
+  await expect(main().getByTestId('stMetric')).toHaveCount(4);
+  await expect(main().locator('.js-plotly-plot')).toBeVisible();
   await noAppError();
 });
 
-test('search narrows the list', async () => {
-  const box = panel().getByLabel('Search by name');
+test('rankings search and filters narrow the list and survive a page change', async () => {
+  await nav('Rankings');
+  await expect(main().getByText(/^(\d{3}) of \1 judges$/)).toBeVisible();
+  const box = main().getByLabel('Search by name');
   await box.fill('Ghuge');
   await box.press('Enter');
-  await expect(panel().getByText(/^1 of \d{3} judges$/)).toBeVisible();
+  await expect(count()).toHaveText(/^1 of/);
+  await nav('Method');
+  await heading('How well it has worked');
+  await nav('Rankings');
+  await expect(box).toHaveValue('Ghuge');
+  await expect(count()).toHaveText(/^1 of/);
   await box.fill('');
   await box.press('Enter');
-  await expect(panel().getByText(/^(\d{3}) of \1 judges$/)).toBeVisible();
+  await main().getByText('Filters').click();
+  await main().getByText('Women only').click();
+  await expect(count()).toHaveText(/^1\d\d of/);
+  await main().getByText('Women only').click();
 });
 
-test('women filter narrows the list', async () => {
-  await panel().getByText('Women only').click();
-  await expect(panel().getByText(/^1\d\d of \d{3} judges$/)).toBeVisible();
-  await panel().getByText('Women only').click();
-});
-
-test('judge page shows chances, facts and factors (SPEC 7, 8, 9)', async () => {
-  await openTab('Judge');
-  await expect(panel().getByTestId('stMetric')).toHaveCount(3);
-  await expect(panel().getByText(/Not recorded/)).toBeVisible();
-  await expect(panel().locator('.js-plotly-plot')).toBeVisible();
-  if (require('fs').existsSync('data/judgments_current.csv')) {
-    await expect(panel().getByText(/Judgments and orders/).first()).toBeVisible();
-  }
-  await panel().getByText('Before retirement', { exact: true }).last().click();
-  await expect(panel().locator('.js-plotly-plot')).toBeVisible();
+test('a judge can be linked to directly (SPEC 7, 8, 9)', async () => {
+  await page.goto('/judge?judge=Lisa%20Gill');
+  await heading('Lisa Gill');
+  await expect(main().getByTestId('stMetric')).toHaveCount(3);
+  await expect(main().getByText(/Not recorded/)).toBeVisible();
+  await expect(main().locator('.js-plotly-plot')).toBeVisible();
   await noAppError();
 });
 
-test('compare shows two judges', async () => {
-  await openTab('Compare');
-  await expect(panel().getByTestId('stMetric')).toHaveCount(6);
+test('looking a judge up on the overview opens their profile', async () => {
+  await nav('Overview');
+  const box = main().getByRole('combobox', { name: /Look one up/ });
+  await box.click();
+  await box.fill('Vibhu Bakhru');
+  await page.getByRole('option', { name: 'Vibhu Bakhru' }).click();
+  await main().getByRole('button', { name: 'Open profile' }).click();
+  await heading('Vibhu Bakhru');
+  await expect(page).toHaveURL(/judge\?judge=Vibhu/);
 });
 
-test('High Courts, collegium and accuracy tabs render (SPEC 3, 4, 6)', async () => {
-  await openTab('High Courts');
-  await expect(panel().getByTestId('stDataFrame')).toBeVisible();
-  await openTab('Collegium & vacancies');
-  await expect(panel().getByTestId('stDataFrame')).toHaveCount(2);
-  await openTab('Accuracy');
-  await expect(panel().getByText('Read the numbers with these limits')).toBeVisible();
-  await expect(panel().getByTestId('stDataFrame')).toHaveCount(2);
+test('compare, High Courts, collegium and method render (SPEC 3, 4, 6)', async () => {
+  await nav('Compare');
+  await expect(main().getByTestId('stMetric')).toHaveCount(6);
+  await nav('High Courts');
+  await heading('High Courts on the Supreme Court');
+  await expect(main().getByTestId('stDataFrame')).toBeVisible();
+  await nav('Collegium');
+  await expect(main().getByTestId('stDataFrame')).toHaveCount(2);
+  await nav('Method');
+  await expect(main().getByText('Read the numbers with these limits')).toBeVisible();
   await noAppError();
 });
 
-test('switching model recomputes without errors', async () => {
+test('switching model keeps the page working', async () => {
+  await page.getByTestId('stExpandSidebarButton').or(page.getByTestId('stSidebar')).first().click();
   await page.getByTestId('stSidebar').getByText('Decision trees').click();
-  await openTab('Judge');
-  await expect(panel().locator('.js-plotly-plot')).toBeVisible();
+  await nav('Judge');
+  await expect(main().locator('.js-plotly-plot')).toBeVisible();
   await noAppError();
 });
 
-test('reload starts cleanly and no console errors', async () => {
-  await page.reload();
-  await expect(panel().getByText(/^\d{3} of \d{3} judges$/)).toBeVisible();
+test('fits a phone screen', async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await heading(/Collegium Tracker/);
+  await expect(main().locator('.js-plotly-plot')).toBeVisible();
+  const overflow = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="stMain"]');
+    return el.scrollWidth - el.clientWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test('no console errors', async () => {
   expect(errors).toEqual([]);
 });

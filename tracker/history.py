@@ -150,14 +150,15 @@ def link(judges, sc):
         if pd.isna(s.hc_appointed) or s.parent_hc is None:
             continue  # direct from the Bar
         gap = (judges.appointed - s.hc_appointed).dt.days.abs()
-        exact = judges[(judges.parent_hc == s.parent_hc) & judges.name.map(lambda n: same_full_name(n, s.name))]
+        own = judges[judges.parent_hc == s.parent_hc]  # narrow first: name matching is the slow part
+        exact = own[[same_full_name(n, s.name) for n in own.name]]
         if len(exact):
             i = gap[exact.index].idxmin()
             if gap[i] > 730:  # TCPD start date is wrong; take the roster's.
                 judges.loc[i, "appointed"] = s.hc_appointed
         else:
-            near = judges[(gap <= 450) & judges.name.map(lambda n: surname_and_initials(n, s.name))]
-            near = near[(near.parent_hc == s.parent_hc) | (gap[near.index] <= 45)]
+            near = judges[(gap <= 450) & ((judges.parent_hc == s.parent_hc) | (gap <= 45))]
+            near = near[pd.Series([surname_and_initials(n, s.name) for n in near.name], near.index, dtype=bool)]
             if near.empty:
                 missed.append(s.name)
                 continue

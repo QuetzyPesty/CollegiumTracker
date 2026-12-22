@@ -92,3 +92,17 @@ def test_outputs_are_complete_and_coherent():
     for results in report["models"].values():
         for r in results.values():
             assert r["model"]["auc"] > r["baseline"]["auc"]
+
+
+def test_failed_refresh_keeps_old_data_but_first_build_fails_loudly(monkeypatch):  # SPEC 11
+    from tracker import bootstrap
+
+    def broken(progress):
+        raise collect.SourceChanged("moved")
+
+    monkeypatch.setattr(bootstrap, "build", broken)
+    monkeypatch.setattr(bootstrap, "age_days", lambda: 30)
+    assert "30 days old" in bootstrap.ensure()
+    monkeypatch.setattr(bootstrap, "age_days", lambda: None)
+    with pytest.raises(collect.SourceChanged):
+        bootstrap.ensure()
