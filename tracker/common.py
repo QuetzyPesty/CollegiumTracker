@@ -46,7 +46,7 @@ def court(name):
     return next((c for c, pats in _COURTS.items() if any(p in low for p in pats)), None)
 
 
-_TITLES = r"\b(mr|mrs|ms|miss|dr|prof|smt|shrimati|shri|sri|kumari|kum|justice|thiru|chief|acting|addl|j|cji|hon'?ble|the)\b\.?"
+_TITLES = r"\b(mr|mrs|ms|miss|dr|prof|smt|shrimati|shri|sri|kumari|kum|justice|thiru|chief|acting|addl|j|cji|acj|hon'?ble|the|former|llb|llm|bsc|msc|b\\.sc|bar-at-law)\b\.?"
 
 
 def name_tokens(name):
@@ -69,3 +69,19 @@ def name_similarity(a, b):
 def same_full_name(a, b):
     """Strict test: the whole names must agree, not just one shared word."""
     return SequenceMatcher(None, "".join(name_tokens(a)), "".join(name_tokens(b))).ratio() > 0.93
+
+
+def surname_and_initials(a, b):
+    """The surname agrees and every initial of the shorter name appears in the longer one."""
+    x, y = name_tokens(a), name_tokens(b)
+    x, y = [t for t in x if t not in ("ba", "bl", "ma")], [t for t in y if t not in ("ba", "bl", "ma")]
+    if not x or not y or SequenceMatcher(None, x[-1], y[-1]).ratio() < 0.85:
+        return False
+    short, long_ = sorted((x, y), key=len)
+    have = [t[0] for t in long_]
+    for t in short[:-1]:
+        for letter in (t if len(t) <= 2 else t[0]):
+            if letter not in have:
+                return False
+            have.remove(letter)
+    return True
