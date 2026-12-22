@@ -94,6 +94,19 @@ with tab_rank:
 names = scores.sort_values(f"{prefix}_y2", ascending=False)["name"].tolist()
 
 
+def judgment_line(name):
+    path = DATA / "judgments_current.csv"
+    if not path.exists():
+        return {}
+    counts = pd.read_csv(path)
+    hit = counts[counts["name"] == name]
+    if not len(hit):
+        return {"Judgments and orders": "Unknown"}
+    r = hit.iloc[0]
+    return {f"Judgments and orders in {r.year}": f"{r.judgments:,}, more than {r.percentile:.0%} of matched "
+                                                 "judges at the same High Court (not used in the estimate)"}
+
+
 def facts(j):
     known = community[community["name"] == j["name"]]
     cj = j.cj_since.strftime("%d %b %Y") if pd.notna(j.cj_since) else ("Acting" if j.acting_cj else "No")
@@ -110,7 +123,8 @@ def facts(j):
         "Gender": "Woman" if j.female else "Man",
         "Came from": j.source if pd.notna(j.source) else "Unknown",
         "Caste / community": f"{known.community.iloc[0]} ([source]({known.source_url.iloc[0]}))"
-                             if len(known) else "Not publicly reported",
+                             if len(known) else "Not recorded (add sourced entries to data/community.csv)",
+        **judgment_line(j["name"]),
     }
     return "\n".join(f"- **{k}:** {v}" for k, v in rows.items())
 
@@ -141,7 +155,9 @@ with tab_judge:
         st.caption("Factors overlap (seniority and Chief Justice status move together), so read them as "
                    "how the model weighs this judge, not as causes.")
     st.caption("Sources: [Law Inc](https://law-inc.in/all-india-seniority.html) (seniority, retirement), "
-               "[OneCourt](https://onecourt.in/High_Court_Judges) (permanent date, Bar or Service).")
+               "[OneCourt](https://onecourt.in/High_Court_Judges) (permanent date, Bar or Service), "
+               "[eCourts open data](https://github.com/vanga/indian-high-court-judgments) (judgment counts, CC-BY-4.0: "
+               "uploaded records, not an official disposal rate; coverage differs by court and Madhya Pradesh is missing).")
 
 with tab_compare:
     a, b = st.columns(2)
@@ -218,6 +234,7 @@ with tab_accuracy:
 - About 45% of past judges have no published birth date; their retirement date is assumed.
 - The model knows nothing about judgments, integrity concerns, government objections or private consultations.
 - Caste, religion and region within a state are not modelled.
+- Judgment counts were tested as a predictor on 2014–2022 and did not improve the results, so they are not used.
 
 History: TCPD Judiciary (TCPD-IJD), 1950–2021, Trivedi Centre for Political Data, Ashoka University
 (non-commercial use), and Wikipedia's lists of Supreme Court judges.

@@ -40,8 +40,9 @@ test('women filter narrows the list', async () => {
 test('judge page shows chances, facts and factors (SPEC 7, 8, 9)', async () => {
   await openTab('Judge');
   await expect(panel().getByTestId('stMetric')).toHaveCount(3);
-  await expect(panel().getByText('Not publicly reported')).toBeVisible();
+  await expect(panel().getByText(/Not recorded/)).toBeVisible();
   await expect(panel().locator('.js-plotly-plot')).toBeVisible();
+  await expect(panel().getByText(/Judgments and orders/).first()).toBeVisible();
   await panel().getByText('Before retirement', { exact: true }).last().click();
   await expect(panel().locator('.js-plotly-plot')).toBeVisible();
   await noAppError();

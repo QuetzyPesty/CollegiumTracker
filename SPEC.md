@@ -1,4 +1,4 @@
-# SPEC (draft, awaiting approval)
+# SPEC (approved 2026-12-23)
 
 ## Purpose
 Estimate each sitting High Court judge's chance of being elevated to the Supreme Court of India, show why,
@@ -30,7 +30,11 @@ and keep the underlying data current.
 - Predicting High Court appointments, or additional-to-permanent confirmation.
 - Any claim about a judge's integrity or unreported "adverse remarks".
 
+## Decisions
+- Personal, non-commercial use (required by the historical dataset).
+- Chances are given within 1 year, within 2 years and before retirement.
+- Default model is statistical; decision trees are selectable.
+
 ## Open questions
-- Is this for personal or non-commercial use? The historical dataset (TCPD) allows non-commercial use only.
-- Will it be published? That affects how caste and ranking of named judges should be shown.
-- Time horizon for the chance: next 12 months, or ever before retirement?
+- Will it be published? That affects how rankings of named judges should be shown.
+- Should decision trees become the default? They test slightly better at 2 years and before retirement.
