@@ -24,6 +24,8 @@ and keep the underlying data current.
 9. Caste or community appears only where publicly reported, with its source. It is not inferred from names.
 10. Output per judge appears only if the measure can be computed for most courts; its limits are stated.
 11. The refresh command reports added, removed and changed judges, and fails loudly if a source changes shape.
+12. Runs on Streamlit hosting from a fresh copy: builds its own data, and keeps older data if a source fails.
+13. Usable on a phone screen; each judge's profile has its own link.
 
 ## Out of scope
 - Direct elevation from the Bar to the Supreme Court.

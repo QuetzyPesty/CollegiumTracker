@@ -5,10 +5,16 @@ Estimates each sitting High Court judge's chance of being elevated to the Suprem
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python update_data.py --judgments=2025
-.venv/bin/streamlit run app.py
+npm start
 ```
 
 The app opens on http://localhost:3005.
+
+## Hosting on Streamlit Community Cloud
+
+Point the app at this repository, the branch you want and `app.py`. No secrets are needed. The first visit
+builds the data (about a minute); it is rebuilt when a week old. A public app shows these estimates for named
+judges to anyone, and the history dataset is for non-commercial use only.
 
 ## Refreshing
 
