@@ -11,7 +11,8 @@ Python 3, pandas, scikit-learn, Streamlit. Personal, non-commercial use (the his
 - `tracker/features.py`: one feature function shared by training and scoring.
 - `tracker/model.py`: two model kinds, backtest, per-judge factors.
 - `tracker/judgments.py`: judgment counts; shown in the app, not used by the models.
-- `data/`: generated CSV/JSON, committed. `data/community.csv` is hand-maintained. `data/raw/` is ignored.
+- `data/`: generated, never committed (public repo; sources are not ours to redistribute). Build with `update_data.py`.
+  `data/community.csv` is optional and hand-maintained.
 - `tests/`: `test_tracker.py` (pytest), `smoke.spec.js` (Playwright).
 - `SPEC.md`: acceptance criteria. `STATE.md`: task ledger. `README.md`: sources and setup.
 

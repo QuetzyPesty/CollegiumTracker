@@ -4,7 +4,7 @@ Estimates each sitting High Court judge's chance of being elevated to the Suprem
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python update_data.py
+.venv/bin/python update_data.py --judgments=2025
 .venv/bin/streamlit run app.py
 ```
 
@@ -13,7 +13,7 @@ The app opens on http://localhost:3005.
 ## Refreshing
 
 `update_data.py` downloads the current lists, prints which judges were added, removed or changed, refits
-the models and rewrites `data/`. It stops with an error if a source's layout changes.
+the models and rewrites `data/`. `data/` is not committed: the sources are not ours to redistribute. It stops with an error if a source's layout changes.
 
 | Source | Used for | How current |
 |--------|----------|-------------|
@@ -26,3 +26,9 @@ the models and rewrites `data/`. It stops with an error if a source's layout cha
 Best future sources: OneCourt's JSON feed for day-to-day changes, checked against the Department of
 Justice's monthly lists and the [collegium resolutions](https://www.sci.gov.in/collegium-resolutions/).
 Law Inc and OneCourt are private sites with no stated reuse terms; ask them before relying on them.
+
+## Data citation
+
+"TCPD Judiciary (TCPD-IJD), 1950–2021", Trivedi Centre for Political Data, Ashoka University.
+Codebook: "TCPD Judiciary (TCPD-IJD), 1950-2021 Codebook 1.0", same publisher. Non-commercial use only;
+the Centre does not endorse this project.

@@ -20,7 +20,8 @@ def load(stamp):
     bench = pd.read_csv(DATA / "sc_bench.csv", parse_dates=["appointed", "retires"])
     courts = pd.read_csv(DATA / "courts.csv")
     report = json.loads((DATA / "model_report.json").read_text())
-    community = pd.read_csv(DATA / "community.csv")
+    path = DATA / "community.csv"  # optional, hand-maintained
+    community = pd.read_csv(path) if path.exists() else pd.DataFrame(columns=["name", "community", "source_url"])
     asof = json.loads((DATA / "asof.json").read_text())
     return scores, bench, courts, report, community, asof
 
@@ -123,7 +124,7 @@ def facts(j):
         "Gender": "Woman" if j.female else "Man",
         "Came from": j.source if pd.notna(j.source) else "Unknown",
         "Caste / community": f"{known.community.iloc[0]} ([source]({known.source_url.iloc[0]}))"
-                             if len(known) else "Not recorded (add sourced entries to data/community.csv)",
+                             if len(known) else "Not recorded (add sourced entries to data/community.csv: name,community,source_url)",
         **judgment_line(j["name"]),
     }
     return "\n".join(f"- **{k}:** {v}" for k, v in rows.items())

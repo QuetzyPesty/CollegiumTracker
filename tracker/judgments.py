@@ -15,6 +15,7 @@ import requests
 from .common import DATA, court, same_full_name, surname_and_initials
 
 BASE = "https://indian-high-court-judgments.s3.ap-south-1.amazonaws.com/"
+CODES = "https://raw.githubusercontent.com/vanga/indian-high-court-judgments/HEAD/court-codes.json"
 
 
 def files(year):
@@ -75,7 +76,10 @@ def per_judge(counts, roster):
     """roster: rows of (key, name, hc) for judges who could have sat in that year.
     Returns {key: (judgments, percentile within the High Court)}; unmatched judges are absent."""
     out = {}
-    codes = json.loads((DATA / "court_codes.json").read_text())
+    path = DATA / "court_codes.json"
+    if not path.exists():
+        path.write_text(requests.get(CODES, timeout=60).text)
+    codes = json.loads(path.read_text())
     names = {code.replace("~", "_"): court(name) for code, name in codes.items()}
     counts = counts.dropna(subset=["judge"]).assign(hc=counts.court.map(names))
     for hc, g in counts.groupby("hc"):
