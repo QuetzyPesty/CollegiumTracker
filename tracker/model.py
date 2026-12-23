@@ -15,6 +15,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
+from . import paths
 from .common import DATA
 from .features import COLUMNS, FACTORS, bench_at, sanctioned_strength, snapshot
 
@@ -74,7 +75,11 @@ def logit(p):
 def calibrator(predicted, outcome):
     """Correct over- or under-confidence using predictions made on years the model had not seen."""
     m = LogisticRegression(C=1e6, max_iter=5000).fit(logit(predicted).reshape(-1, 1), outcome)
-    return lambda p: m.predict_proba(logit(p).reshape(-1, 1))[:, 1]
+    def correct(p):
+        return m.predict_proba(logit(p).reshape(-1, 1))[:, 1]
+
+    correct.slope = float(m.coef_[0][0])  # log-odds after correction = slope * before + constant
+    return correct
 
 
 def evaluate(test):
@@ -164,6 +169,25 @@ def contributions(fitted, frame):
 KINDS = {"statistical": "p", "trees": "t"}
 
 
+def scenarios(fitted, correct, cur, bench, f, t):
+    """The same judge under changed circumstances. These show how the model responds, not cause and effect."""
+    made_cj = f.assign(is_cj=1, cj_years=0.0, away=1)  # Chief Justices are posted outside their parent court
+    not_cj = f.assign(is_cj=0, cj_years=0.0)
+    later = t + pd.DateOffset(years=1)
+    still = cur[cur.retires > later]
+    cases = {
+        "Made Chief Justice today": made_cj[f.is_cj == 0],
+        "If not a Chief Justice": not_cj[f.is_cj == 1],
+        "One year from now, nothing else changed": snapshot(still, bench, later),
+        "One more judge from the parent High Court on the Supreme Court": f.assign(
+            hc_sc_count=f.hc_sc_count + 1, hc_gap=f.hc_gap - 1),
+        "No parent High Court colleague on the collegium": f[f.collegium_same_hc == 1].assign(collegium_same_hc=0),
+        "A parent High Court colleague on the collegium": f[f.collegium_same_hc == 0].assign(collegium_same_hc=1),
+    }
+    return {name: pd.Series(correct(predict(fitted, frame)), index=frame.index)
+            for name, frame in cases.items() if len(frame)}
+
+
 def main(today=None):
     t = pd.Timestamp(today or date.today())
     j, stints, sc = load_history()
@@ -173,6 +197,7 @@ def main(today=None):
     f = snapshot(cur, bench, t)
 
     scores, report = cur.copy(), {"models": {}}
+    changed = {}
     for kind, prefix in KINDS.items():
         report["models"][kind] = {}
         for label in HORIZONS:
@@ -183,15 +208,27 @@ def main(today=None):
             report["models"][kind][label] = result
             if kind == "statistical":
                 result["coefficients"] = dict(zip(COLUMNS, map(float, fitted[1].coef_[0])))
-            c = contributions(fitted, f)
+            c = contributions(fitted, f) * correct.slope
+            if kind == "statistical":
+                # Exact: log-odds = this shared starting point + the judge's factor terms.
+                result["start"] = float((logit(scores[f"{prefix}_{label}"]) - c.sum(axis=1)).median())
+                changed[label] = scenarios(fitted, correct, cur, bench, f, t)
             c.insert(0, "name", cur["name"])
             c.to_csv(DATA / f"factors_{kind}_{label}.csv", index=False)
         # The horizons are fitted separately; keep the obvious ordering.
         scores[f"{prefix}_y2"] = scores[[f"{prefix}_y1", f"{prefix}_y2"]].max(axis=1)
         scores[f"{prefix}_ever"] = scores[[f"{prefix}_y2", f"{prefix}_ever"]].max(axis=1)
 
-    extra = ["yrs_left", "tenure", "ai_rank", "phc_rank", "hc_sc_count", "hc_expected", "collegium_same_hc"]
-    scores = scores.join(f[extra])
+    # Keep the model's inputs beside each judge so the app can say what they were.
+    scores = scores.join(f[[c for c in f.columns if c not in scores.columns]])
+    rows = []
+    for what in changed["y2"]:
+        both = pd.DataFrame({label: changed[label][what] for label in HORIZONS})
+        both["y2"] = both[["y1", "y2"]].max(axis=1)
+        both["ever"] = both[["y2", "ever"]].max(axis=1)
+        rows.append(both.assign(name=cur.loc[both.index, "name"], scenario=what))
+    pd.concat(rows).to_csv(DATA / "scenarios.csv", index=False)
+    paths.main(j, stints, p)
     scores.sort_values("p_y2", ascending=False).to_csv(DATA / "scores.csv", index=False)
     report.update(scored_on=str(t.date()), training_rows=int(len(p)),
                   sc_vacancies=max(0, sanctioned_strength(t) - len(bench_at(bench, t))))

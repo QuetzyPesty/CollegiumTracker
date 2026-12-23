@@ -22,6 +22,8 @@ const noAppError = () => expect(page.getByTestId('stException')).toHaveCount(0);
 test('overview shows headline numbers and leading candidates (SPEC 1)', async () => {
   await heading(/Collegium Tracker/);
   await expect(main().getByTestId('stMetric')).toHaveCount(4);
+  await expect(main().getByText('completely divorced from the real world')).toBeVisible(); // SPEC 16
+  await expect(main().getByText('Chief Justice is the gateway.')).toBeVisible();
   await expect(main().locator('.js-plotly-plot')).toBeVisible();
   await noAppError();
 });
@@ -33,8 +35,8 @@ test('rankings search and filters narrow the list and survive a page change', as
   await box.fill('Ghuge');
   await box.press('Enter');
   await expect(count()).toHaveText(/^1 of/);
-  await nav('Method');
-  await heading('How well it has worked');
+  await nav('How it works');
+  await heading('How it works, and how well');
   await nav('Rankings');
   await expect(box).toHaveValue('Ghuge');
   await expect(count()).toHaveText(/^1 of/);
@@ -50,7 +52,11 @@ test('a judge can be linked to directly (SPEC 7, 8, 9)', async () => {
   await page.goto('/judge?judge=Lisa%20Gill');
   await heading('Lisa Gill');
   await expect(main().getByTestId('stMetric')).toHaveCount(3);
-  await expect(main().getByText(/Not recorded/)).toBeVisible();
+  await expect(main().getByText(/caste/i)).toHaveCount(0);
+  for (const name of ['Reading the graph', 'Judges who stood where this one stands', 'What could change it']) {
+    await heading(name); // SPEC 14
+  }
+  await expect(main().getByText('The arithmetic.')).toBeVisible();
   await expect(main().locator('.js-plotly-plot')).toBeVisible();
   await noAppError();
 });
@@ -66,6 +72,14 @@ test('looking a judge up on the overview opens their profile', async () => {
   await expect(page).toHaveURL(/judge\?judge=Vibhu/);
 });
 
+test('career paths report past outcomes (SPEC 15)', async () => {
+  await nav('Career paths');
+  await heading('Does being moved to another High Court hurt?');
+  await expect(main().getByTestId('stMetric')).toHaveCount(3);
+  await expect(main().getByTestId('stDataFrame')).toHaveCount(3);
+  await noAppError();
+});
+
 test('compare, High Courts, collegium and method render (SPEC 3, 4, 6)', async () => {
   await nav('Compare');
   await expect(main().getByTestId('stMetric')).toHaveCount(6);
@@ -74,8 +88,8 @@ test('compare, High Courts, collegium and method render (SPEC 3, 4, 6)', async (
   await expect(main().getByTestId('stDataFrame')).toBeVisible();
   await nav('Collegium');
   await expect(main().getByTestId('stDataFrame')).toHaveCount(2);
-  await nav('Method');
-  await expect(main().getByText('Read the numbers with these limits')).toBeVisible();
+  await nav('How it works');
+  await heading('Does it pick the right people?');
   await noAppError();
 });
 
@@ -84,7 +98,18 @@ test('switching model keeps the page working', async () => {
   await page.getByTestId('stSidebar').getByText('Decision trees').click();
   await nav('Judge');
   await expect(main().locator('.js-plotly-plot')).toBeVisible();
+  await expect(main().getByText(/effects are approximate/)).toBeVisible();
   await noAppError();
+});
+
+test('every listed judge page renders, including edge cases', async () => {
+  const names = require('fs').readFileSync('data/scores.csv', 'utf8').trim().split('\n').slice(1)
+    .map(line => line.split(',')[0]);
+  for (const name of [names[0], names.at(-1), names[Math.floor(names.length / 2)]]) {
+    await page.goto(`/judge?judge=${encodeURIComponent(name)}`);
+    await heading('What could change it');
+    await noAppError();
+  }
 });
 
 test('fits a phone screen', async () => {

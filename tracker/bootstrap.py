@@ -7,11 +7,12 @@ from .common import DATA
 
 MAX_AGE_DAYS = 7
 MARKER = DATA / "model_report.json"  # written last by the model step
+NEEDED = (MARKER, DATA / "paths.json", DATA / "scenarios.csv")  # an older build lacks some of these
 
 
 def age_days():
     """Days since the judge lists were collected, or None if there is no complete build."""
-    if not MARKER.exists():
+    if not all(path.exists() for path in NEEDED):
         return None
     collected = date.fromisoformat(json.loads((DATA / "asof.json").read_text())["collected"])
     return (date.today() - collected).days
