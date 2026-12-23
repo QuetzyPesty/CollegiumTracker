@@ -1,4 +1,5 @@
 """Shared paths and normalisation for court and judge names."""
+import hashlib
 import re
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -36,6 +37,12 @@ _COURTS = {
     "Tripura": ["tripura"],
     "Uttarakhand": ["uttarakhand", "uttaranchal"],
 }
+
+
+def code_version():
+    """Changes whenever the pipeline code does, so data built by older code is rebuilt."""
+    code = b"".join(p.read_bytes() for p in sorted((ROOT / "tracker").glob("*.py")))
+    return hashlib.sha256(code).hexdigest()[:16]
 
 
 def court(name):

@@ -1,11 +1,21 @@
 """Supreme Court elevation tracker. Builds its own data on first start (tracker/bootstrap.py)."""
+import hashlib
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+
+# Hosting updates the files under a running server, which keeps the old `tracker` modules loaded while running
+# the new app.py. Drop them when the code changes. This cannot live in `tracker` itself: that copy may be stale.
+_code = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((Path(__file__).parent / "tracker").glob("*.py"))))
+if getattr(sys, "_tracker_code", None) != _code.hexdigest():
+    for _name in [m for m in sys.modules if m == "tracker" or m.startswith("tracker.")]:
+        del sys.modules[_name]
+    sys._tracker_code = _code.hexdigest()
 
 from tracker import bootstrap, paths
 from tracker.common import DATA
@@ -42,19 +52,12 @@ MEANING = {
 }
 
 
-@st.cache_resource(ttl=3600, show_spinner=False)
-def ensure_data():
-    """Shared by all visitors, so only one of them triggers a build."""
-    if bootstrap.age_days() is not None and bootstrap.age_days() < bootstrap.MAX_AGE_DAYS:
-        return None
-    with st.status("Preparing the data. The first start takes about a minute.") as status:
-        warning = bootstrap.ensure(status.write)
-        status.update(label="Data ready", state="complete")
-    return warning
-
-
+warning = None
 try:
-    warning = ensure_data()
+    if not bootstrap.is_current():
+        with st.status("Preparing the data. This takes about a minute.") as status:
+            warning = bootstrap.ensure(status.write)
+            status.update(label="Data ready" if warning is None else "Using older data", state="complete")
 except Exception as e:
     st.error(f"Could not build the data, because a source was unreachable or changed. "
              f"Reload to try again.\n\n`{type(e).__name__}: {e}`")
