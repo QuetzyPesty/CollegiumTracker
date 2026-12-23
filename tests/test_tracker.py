@@ -97,15 +97,43 @@ def test_outputs_are_complete_and_coherent():
 def test_failed_refresh_keeps_old_data_but_first_build_fails_loudly(monkeypatch):  # SPEC 11
     from tracker import bootstrap
 
+    calls = []
+
     def broken(progress):
+        calls.append(1)
         raise collect.SourceChanged("moved")
 
     monkeypatch.setattr(bootstrap, "build", broken)
+    monkeypatch.setattr(bootstrap, "is_current", lambda: False)
+    monkeypatch.setattr(bootstrap, "_failed", {"at": float("-inf"), "warning": None})
+    monkeypatch.setattr(bootstrap, "usable", lambda: True)
     monkeypatch.setattr(bootstrap, "age_days", lambda: 30)
     assert "30 days old" in bootstrap.ensure()
-    monkeypatch.setattr(bootstrap, "age_days", lambda: None)
+    assert "30 days old" in bootstrap.ensure() and len(calls) == 1  # no retry on every page load
+    monkeypatch.setattr(bootstrap, "usable", lambda: False)
     with pytest.raises(collect.SourceChanged):
         bootstrap.ensure()
+
+
+@pytest.mark.parametrize("change", ["missing file", "older code", "old data"])
+def test_data_from_an_earlier_version_is_rebuilt(tmp_path, monkeypatch, change):  # SPEC 12
+    from datetime import date, timedelta
+
+    from tracker import bootstrap
+
+    monkeypatch.setattr(bootstrap, "DATA", tmp_path)
+    for name in bootstrap.NEEDED:
+        (tmp_path / name).write_text(json.dumps({"collected": date.today().isoformat()}))
+    (tmp_path / "built_by.txt").write_text(common.code_version())
+    assert bootstrap.is_current()
+    if change == "missing file":
+        (tmp_path / "paths.json").unlink()
+    elif change == "older code":
+        (tmp_path / "built_by.txt").write_text("something else")
+    else:
+        old = date.today() - timedelta(days=bootstrap.MAX_AGE_DAYS)
+        (tmp_path / "asof.json").write_text(json.dumps({"collected": old.isoformat()}))
+    assert not bootstrap.is_current()
 
 
 @pytest.mark.parametrize("value, expected", [(1.9, "under 2"), (2.0, "under 2"), (2.1, "2 to 4"), (30, "over 9")])

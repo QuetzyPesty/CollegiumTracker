@@ -42,19 +42,12 @@ MEANING = {
 }
 
 
-@st.cache_resource(ttl=3600, show_spinner=False)
-def ensure_data():
-    """Shared by all visitors, so only one of them triggers a build."""
-    if bootstrap.age_days() is not None and bootstrap.age_days() < bootstrap.MAX_AGE_DAYS:
-        return None
-    with st.status("Preparing the data. The first start takes about a minute.") as status:
-        warning = bootstrap.ensure(status.write)
-        status.update(label="Data ready", state="complete")
-    return warning
-
-
+warning = None
 try:
-    warning = ensure_data()
+    if not bootstrap.is_current():
+        with st.status("Preparing the data. This takes about a minute.") as status:
+            warning = bootstrap.ensure(status.write)
+            status.update(label="Data ready" if warning is None else "Using older data", state="complete")
 except Exception as e:
     st.error(f"Could not build the data, because a source was unreachable or changed. "
              f"Reload to try again.\n\n`{type(e).__name__}: {e}`")

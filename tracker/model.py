@@ -16,7 +16,7 @@ from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_s
 from sklearn.preprocessing import StandardScaler
 
 from . import paths
-from .common import DATA
+from .common import DATA, code_version
 from .features import COLUMNS, FACTORS, bench_at, sanctioned_strength, snapshot
 
 FIRST_YEAR = 1998       # collegium system settled (Third Judges case)
@@ -233,6 +233,7 @@ def main(today=None):
     report.update(scored_on=str(t.date()), training_rows=int(len(p)),
                   sc_vacancies=max(0, sanctioned_strength(t) - len(bench_at(bench, t))))
     (DATA / "model_report.json").write_text(json.dumps(report, indent=1))
+    (DATA / "built_by.txt").write_text(code_version())
 
     for kind, horizons in report["models"].items():
         for label, r in horizons.items():
