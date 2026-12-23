@@ -1,11 +1,13 @@
 """Supreme Court elevation tracker. Builds its own data on first start (tracker/bootstrap.py)."""
 import json
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from tracker import bootstrap
+from tracker import bootstrap, paths
 from tracker.common import DATA
 from tracker.features import sanctioned_strength
 
@@ -15,6 +17,29 @@ MODELS = {"Statistical": ("statistical", "p"), "Decision trees": ("trees", "t")}
 HORIZONS = {"Within 1 year": "y1", "Within 2 years": "y2", "Before retirement": "ever"}
 BLUE, GREEN, RED = "#2f4b8f", "#2e7d32", "#c62828"
 PLOT = {"displayModeBar": False}
+STUDY = Path(__file__).parent / "study"  # a dated snapshot, committed with the paper
+DISCLAIMER = ("This is a simple hypothetical math and stat exercise that deals in hypotheticals "
+              "completely divorced from the real world.")
+# Factor -> what it measures. The direction and size come from the model, never from this text.
+MEANING = {
+    "Years left before retiring": "High Court judges retire at 62, so this is how long there is for a "
+                                  "vacancy to come up.",
+    "All-India seniority": "Place among all sitting High Court judges by date of appointment (1 is most senior).",
+    "Seniority within parent High Court": "Place among sitting judges who started in the same High Court.",
+    "Years as a High Court judge": "Time since first appointment. It overlaps heavily with seniority, so the "
+                                   "two are best read together.",
+    "Chief Justice record": "Whether the judge is a Chief Justice, and for how long.",
+    "Gender": "The judge's gender.",
+    "Came from judicial service (not the Bar)": "Whether the judge was a lawyer or a district-court judge before.",
+    "Serving outside parent High Court": "Chief Justices are normally posted outside their parent court, so "
+                                         "this often travels with being one.",
+    "Parent High Court's seats on the Supreme Court": "How many sitting Supreme Court judges started in the "
+                                                      "same High Court, against its proportional share.",
+    "Size of parent High Court": "Number of sitting judges who started in the same High Court.",
+    "Parent High Court colleague on the collegium": "Whether one of the five senior-most Supreme Court judges, "
+                                                    "who recommend appointments, started in the same High Court.",
+    "Supreme Court openings coming up": "Vacancies expected in the next year. The same for every judge.",
+}
 
 
 @st.cache_resource(ttl=3600, show_spinner=False)
@@ -48,8 +73,8 @@ def load(stamp):
     courts = read("courts.csv")
     report = json.loads((DATA / "model_report.json").read_text())
     asof = json.loads((DATA / "asof.json").read_text())
-    community = read("community.csv")  # optional, hand-maintained
-    return scores, bench, courts, report, asof, community, read("judgments_current.csv")
+    history = json.loads((DATA / "paths.json").read_text())
+    return scores, bench, courts, report, asof, history, read("scenarios.csv"), read("judgments_current.csv")
 
 
 @st.cache_data
@@ -58,7 +83,7 @@ def factors(kind, horizon, stamp):
 
 
 STAMP = (DATA / "model_report.json").stat().st_mtime
-scores, bench, courts, report, asof, community, judgment_counts = load(STAMP)
+scores, bench, courts, report, asof, history, scenarios, judgment_counts = load(STAMP)
 today = pd.Timestamp(report["scored_on"])
 strength = sanctioned_strength(today)
 
@@ -70,6 +95,61 @@ for key in list(st.session_state):
 
 def pct(x):
     return "<1%" if x < 0.01 else f"{x:.0%}"
+
+
+def words(p):
+    """A chance in everyday terms."""
+    if p < 0.01:
+        return "less than 1 in 100"
+    if p < 0.15:
+        return f"about 1 in {round(1 / p)}"
+    return "almost certain" if p > 0.95 else f"about {round(p * 10)} in 10"
+
+
+def expit(x):
+    return 1 / (1 + np.exp(-x))
+
+
+def times(c):
+    """A log-odds term as a multiplier on the odds."""
+    m = np.exp(abs(c))
+    size = f"{m:,.0f}" if m >= 10 else f"{m:.2f}"
+    return f"{'×' if c >= 0 else '÷'}{size}"
+
+
+def ordinal(n):
+    n = int(n)
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def factor_value(j, factor):
+    """(this judge, the typical sitting judge) in words."""
+    mid = scores.median(numeric_only=True)
+    share = lambda column: f"{scores[column].mean():.0%} of judges"
+    collegium_names = "Yes" if j.collegium_same_hc else "No"
+    cj = f"Yes, {j.cj_years:.1f} years" if j.is_cj else "No"
+    return {
+        "Years left before retiring": (f"{j.yrs_left:.1f} years", f"{mid.yrs_left:.1f} years"),
+        "All-India seniority": (ordinal(j.ai_rank), ordinal(mid.ai_rank)),
+        "Seniority within parent High Court": (ordinal(j.phc_rank), ordinal(mid.phc_rank)),
+        "Years as a High Court judge": (f"{j.tenure:.1f} years", f"{mid.tenure:.1f} years"),
+        "Chief Justice record": (cj, "only " + share("is_cj") + " are Chief Justices"),
+        "Gender": ("Woman" if j.female else "Man", share("female") + " are women"),
+        "Came from judicial service (not the Bar)": ("Service" if j.service else "Bar",
+                                                     share("service") + " came from service"),
+        "Serving outside parent High Court": ("Yes" if j.away else "No", share("away") + " serve outside"),
+        "Parent High Court's seats on the Supreme Court": (
+            f"{int(j.hc_sc_count)} seats, proportional share {j.hc_expected:.1f}", f"{mid.hc_sc_count:.0f} seats"),
+        "Size of parent High Court": (f"{np.exp(j.hc_size):.0f} judges", f"{np.exp(mid.hc_size):.0f} judges"),
+        "Parent High Court colleague on the collegium": (collegium_names, share("collegium_same_hc") + " have one"),
+        "Supreme Court openings coming up": (f"{int(j.openings)}", f"{int(mid.openings)}"),
+    }[factor]
+
+
+def breakdown(name, horizon):
+    """This judge's factor terms, biggest first, ignoring the negligible."""
+    row = factors(kind, horizon, STAMP).loc[name]
+    return row[row.abs() > 0.02].sort_values(key=abs, ascending=False)
 
 
 def ranked(horizon):
@@ -93,7 +173,6 @@ def chances(j):
 
 
 def facts(j):
-    known = None if community is None else community[community["name"] == j["name"]]
     cj = j.cj_since.strftime("%d %b %Y") if pd.notna(j.cj_since) else ("Acting" if j.acting_cj else "No")
     rows = {
         "Parent High Court": j.parent_hc,
@@ -107,8 +186,6 @@ def facts(j):
         "Chief Justice since": cj,
         "Gender": "Woman" if j.female else "Man",
         "Came from": j.source if pd.notna(j.source) else "Unknown",
-        "Caste / community": f"{known.community.iloc[0]} ([source]({known.source_url.iloc[0]}))"
-                             if known is not None and len(known) else "Not recorded",
     }
     if judgment_counts is not None:
         hit = judgment_counts[judgment_counts["name"] == j["name"]]
@@ -133,8 +210,7 @@ def bar(x, y, height, **kwargs):
 
 def overview():
     st.title("⚖️ Collegium Tracker")
-    st.caption("Which sitting High Court judges are likeliest to reach the Supreme Court of India. "
-               "Estimates from public records, not a judgment of merit, and not official.")
+    st.caption(DISCLAIMER)
     leaving = bench[(bench.retires > today) & (bench.retires <= today + pd.DateOffset(years=1))]
     upcoming = bench[bench.retires > today].sort_values("retires")
     a, b, c, d = st.columns(4)
@@ -155,7 +231,22 @@ def overview():
     if right.button("Open profile", disabled=pick is None, width="stretch"):
         open_judge(pick)
     st.info("High percentages have run optimistic in testing. Read them as a ranking first. "
-            "The Method page shows how often they came true.")
+            "The How it works page shows how often they came true.")
+    st.subheader("What past careers show")
+    c, t = history["cohort"], history["timing"]
+    young = {r["group"]: r["reached_sc"] for r in history["age"]}
+    st.markdown(f"""
+- Of {c['judges']:,} judges appointed to High Courts in {c['from']}–{c['to']}, **{c['reached_sc']}** reached the
+  Supreme Court: {words(c['reached_sc'] / c['judges'])}.
+- **Chief Justice is the gateway.** {c['sc_if_cj']:.0%} of those who became one went on to the Supreme Court,
+  against {c['sc_if_not_cj']:.0%} of those who did not.
+- **Starting young matters.** {young['45 or younger']:.0%} of those appointed at 45 or younger got there, and
+  {young['52-54']:.0%} of those appointed at 52–54. (Birth dates are missing for many, so read the pattern, not the exact rates.)
+- **It is a late move.** Half of those elevated were older than {t['age_mid']:.0f}, typically about
+  {t['years_hc_to_cj']:.0f} years on a High Court before becoming Chief Justice.
+""")
+    if st.button("See career paths"):
+        st.switch_page(PAGES["paths"])
 
 
 def rankings():
@@ -209,6 +300,84 @@ def rankings():
     b.download_button("Download this list (CSV)", table.to_csv(index=False), "elevation_estimates.csv")
 
 
+def explain(j, name, h, label):
+    """The numbers behind the graph, in words and then line by line."""
+    terms = breakdown(name, h)
+    shown = j[f"{prefix}_{h}"]
+    st.subheader("Reading the graph")
+    up, down = terms[terms > 0].head(3), terms[terms < 0].head(3)
+    for heading, part, verb in (("Working in favour", up, "multiplies"), ("Working against", down, "divides")):
+        if not len(part):
+            continue
+        st.markdown(f"**{heading}**")
+        for factor, c in part.items():
+            mine, typical = factor_value(j, factor)
+            without = expit(np.log(shown / (1 - shown)) - c) if 0 < shown < 1 else shown
+            st.markdown(f"- **{factor}: {mine}** (typical: {typical}). {MEANING[factor]} "
+                        f"It {verb} the odds by about **{times(c)[1:]}**. Without it the chance would be "
+                        f"about **{pct(without)}** instead of **{pct(shown)}**.")
+
+    st.markdown("**All the factors, step by step**")
+    table = pd.DataFrame({"Factor": terms.index,
+                          "This judge": [factor_value(j, f)[0] for f in terms.index],
+                          "Typical judge": [factor_value(j, f)[1] for f in terms.index],
+                          "Effect on odds": [times(c) for c in terms]})
+    if kind == "statistical":
+        start = report["models"][kind][h]["start"]
+        everything = factors(kind, h, STAMP).loc[name]
+        small = everything.sum() - terms.sum()
+        running = start + terms.cumsum()
+        table["Running chance"] = [pct(expit(v)) for v in running]
+        final = expit(start + everything.sum())
+        st.dataframe(table, hide_index=True, width="stretch")
+        st.markdown(f"""
+**The arithmetic.** *Odds* are the chance it happens divided by the chance it does not: a 20% chance is odds
+of 0.25, and 50% is odds of 1. A judge who is exactly average on every factor starts at odds of
+**{np.exp(start):.4f}** ({pct(expit(start))}). Each factor multiplies or divides those odds; together they come to
+**{times(everything.sum())}**, leaving odds of **{np.exp(start + everything.sum()):.3f}**. Turning odds back into a
+chance (odds ÷ (1 + odds)) gives **{pct(final)}**.""")
+        if abs(small) > 0.02:
+            st.caption(f"Factors too small to list change the odds by a further {times(small)}.")
+        if shown - final > 0.005:
+            st.caption(f"The figure shown is {pct(shown)}: a longer time frame is never given a lower chance "
+                       "than a shorter one.")
+    else:
+        st.dataframe(table, hide_index=True, width="stretch")
+        st.caption("Decision trees combine factors, so these effects are approximate and do not multiply out "
+                   "exactly. Choose the Statistical model for step-by-step arithmetic.")
+
+
+def comparable(j):
+    st.subheader("Judges who stood where this one stands")
+    group = paths.similar(history, j.is_cj, j.yrs_left, j.ai_rank)
+    if group is None:
+        st.write("Too few past judges were in this position to say anything.")
+        return
+    want = group["want"]
+    who = "Chief Justices" if j.is_cj else "judges who were not yet Chief Justice"
+    seniority = f", with all-India seniority {want['seniority']}" if group["matched_on_seniority"] else ""
+    st.markdown(f"Among **{group['judges']}** past {who} with {want['years_left']} years left{seniority}, "
+                f"**{group['reached_sc']:.0%}** later reached the Supreme Court ({words(group['reached_sc'])}).")
+    if not j.is_cj and group["later_cj"] > 0 and group["sc_if_later_cj"] is not None:
+        st.markdown(f"""
+- **{group['later_cj']:.0%}** of them later became a Chief Justice; of those, **{group['sc_if_later_cj']:.0%}**
+  reached the Supreme Court.
+- Of those who never became one, **{group['sc_if_never_cj'] or 0:.0%}** did.""")
+    st.caption("A plain head-count from judges serving in 1998–2015, separate from the model above. When the two "
+               "disagree a lot, treat the estimate with extra doubt.")
+
+
+def what_if(j, name):
+    st.subheader("What could change it")
+    rows = scenarios[scenarios["name"] == name]
+    table = pd.DataFrame({"If": ["As things stand", *rows.scenario],
+                          "Within 2 years": [pct(j.p_y2), *map(pct, rows.y2)],
+                          "Before retirement": [pct(j.p_ever), *map(pct, rows.ever)],
+                          "Change within 2 years": ["", *[f"{(v - j.p_y2) * 100:+.0f} points" for v in rows.y2]]})
+    st.dataframe(table, hide_index=True, width="stretch")
+    st.caption("From the statistical model. It shows how the estimate responds, not what would cause what.")
+
+
 def judge():
     names = ranked("y2")["name"].tolist()
     wanted = st.query_params.get("judge")
@@ -222,21 +391,31 @@ def judge():
     st.header(picked)
     st.caption(f"{j.parent_hc} · sitting at {j.current_hc} · {j.yrs_left:.1f} years to retirement")
     chances(j)
-    left, right = st.columns([2, 3])
-    with left:
-        st.subheader("Record")
-        st.markdown(facts(j))
-    with right:
-        st.subheader("What moves the estimate")
-        _, h = horizon_picker("keep_explain", "Explain")
-        row = factors(kind, h, STAMP).loc[picked]
-        row = row[row.abs() > 0.02].sort_values()
-        fig = bar(row.values, row.index, 400, color=["Raises" if v > 0 else "Lowers" for v in row.values],
-                  color_discrete_map={"Raises": GREEN, "Lowers": RED},
-                  labels={"x": "Lowers  ←  effect against the average judge  →  Raises"})
-        st.plotly_chart(fig, config=PLOT)
-        st.caption("Factors overlap (seniority and Chief Justice status move together), so read them as "
-                   "how the model weighs this judge, not as causes.")
+    place = int((scores[f"{prefix}_y2"] > j[f"{prefix}_y2"]).sum()) + 1
+    terms = breakdown(picked, "y2")
+    helps, hurts = terms[terms > 0], terms[terms < 0]
+    summary = (f"Within two years the chance is **{words(j[f'{prefix}_y2'])}**, which places this judge "
+               f"**{ordinal(place)}** of {len(scores)}.")
+    if len(helps):
+        summary += f" The biggest help: **{helps.index[0]}**."
+    if len(hurts):
+        summary += f" The biggest drag: **{hurts.index[0]}**."
+    st.markdown(summary)
+
+    st.subheader("What moves the estimate")
+    label, h = horizon_picker("keep_explain", "Explain")
+    row = breakdown(picked, h).iloc[::-1]
+    fig = bar(row.values, row.index, 80 + 34 * len(row), color=["Raises" if v > 0 else "Lowers" for v in row.values],
+              color_discrete_map={"Raises": GREEN, "Lowers": RED},
+              labels={"x": "Lowers  ←  compared with the average judge  →  Raises"})
+    st.plotly_chart(fig, config=PLOT)
+    st.caption("Longer bars matter more. A bar of 0.7 doubles or halves the odds; a bar of 2.3 changes them "
+               "about tenfold.")
+    explain(j, picked, h, label)
+    comparable(j)
+    what_if(j, picked)
+    st.subheader("Record")
+    st.markdown(facts(j))
     st.caption("Sources: [Law Inc](https://law-inc.in/all-india-seniority.html) (seniority, retirement), "
                "[OneCourt](https://onecourt.in/High_Court_Judges) (permanent date, Bar or Service), "
                "[eCourts open data](https://github.com/vanga/indian-high-court-judgments) (judgment counts, "
@@ -253,6 +432,144 @@ def compare():
         for label, h in HORIZONS.items():
             col.metric(label, pct(j[f"{prefix}_{h}"]), border=True)
         col.markdown(facts(j))
+    if picks[0] == picks[1]:
+        return
+    st.subheader("Where they differ (within 2 years)")
+    both = factors(kind, "y2", STAMP).loc[picks]
+    gap = (both.iloc[0] - both.iloc[1])
+    gap = gap[gap.abs() > 0.05].sort_values(key=abs, ascending=False)
+    if not len(gap):
+        st.write("The model sees little difference between them.")
+        return
+    rows = [scores[scores["name"] == n].iloc[0] for n in picks]
+    st.dataframe(pd.DataFrame({
+        "Factor": gap.index,
+        picks[0]: [factor_value(rows[0], f)[0] for f in gap.index],
+        picks[1]: [factor_value(rows[1], f)[0] for f in gap.index],
+        "Favours": [picks[0] if v > 0 else picks[1] for v in gap],
+        "By (odds)": [times(abs(v))[1:] + "×" for v in gap],
+    }), hide_index=True, width="stretch")
+    st.markdown(f"The biggest single difference is **{gap.index[0]}**, in favour of "
+                f"**{picks[0] if gap.iloc[0] > 0 else picks[1]}**. {MEANING[gap.index[0]]}")
+
+
+def rate_chart(rows, title, names=None):
+    order = rows[::-1]
+    labels = [f"{r['group']} ({r['judges']:,} judges)" for r in order]
+    fig = bar([r["reached_sc"] * 100 for r in order], labels, 90 + 36 * len(order),
+              text=[pct(r["reached_sc"]) for r in order], color_discrete_sequence=[BLUE],
+              labels={"x": title})
+    st.plotly_chart(fig, config=PLOT)
+
+
+def career_paths():
+    st.header("Career paths")
+    c, t = history["cohort"], history["timing"]
+    st.write(f"What happened to the {c['judges']:,} judges appointed to High Courts from {c['from']} to "
+             f"{c['to']}. These are head-counts, not model estimates.")
+    axis = "Reached the Supreme Court (%)"
+
+    st.subheader("The funnel")
+    a, b, d = st.columns(3)
+    a.metric("Appointed to a High Court", f"{c['judges']:,}", border=True)
+    b.metric("Became a Chief Justice", f"{c['chief_justices']:,}", border=True)
+    d.metric("Reached the Supreme Court", f"{c['reached_sc']:,}", border=True)
+    st.markdown(f"Becoming a Chief Justice takes the odds from **{words(c['sc_if_not_cj'])}** to "
+                f"**{words(c['sc_if_cj'])}**. Of the {t['elevated']} elevated since 1998, "
+                f"{t['were_cj_first']:.0%} were Chief Justice first. The typical path was about "
+                f"{t['years_hc_to_cj']:.0f} years as a High Court judge, then {t['years_cj_to_sc']:.1f} years as "
+                f"Chief Justice.")
+
+    st.subheader("Does being moved to another High Court hurt?")
+    rows = history["transfers"]
+    table = []
+    for years in sorted({r["years"] for r in rows}):
+        pair = {r["moved"]: r for r in rows if r["years"] == years}
+        if True in pair and False in pair:
+            table.append({"After this many years": years,
+                          "Had been moved": f"{pair[True]['reached_sc']:.0%} of {pair[True]['judges']}",
+                          "Had not been moved": f"{pair[False]['reached_sc']:.0%} of {pair[False]['judges']}",
+                          "gap": pair[True]["reached_sc"] - pair[False]["reached_sc"]})
+    table = pd.DataFrame(table)
+    worst = table.gap.abs().max()
+    if worst < 0.05:
+        answer = "**No clear difference in the raw records, but that cannot be taken at face value.**"
+    else:
+        answer = ("**There is a gap at some stages**, lower for moved judges." if table.gap.min() <= -0.05
+                  else "**Moved judges did somewhat better** at some stages.")
+    st.markdown(f"{answer} Each row looks at ordinary judges (not yet Chief Justice), appointed at 51 or "
+                "younger, at the same point in their careers, and asks who reached the Supreme Court.")
+    st.dataframe(table.drop(columns="gap"), hide_index=True, width="stretch")
+    st.caption("The biographies record moves less completely for judges who were not elevated, which can hide "
+               "a penalty. Why a transfer happened is not recorded either. The moved groups are small.")
+    st.markdown("Without matching, the routes look very different, probably because moves and Chief Justice "
+                "postings happen to judges who have already lasted and risen:")
+    rate_chart(history["route"], axis)
+
+    court_study()
+
+    st.subheader("Age when first appointed")
+    rate_chart(history["age"], axis)
+    st.caption(f"Birth dates are known for {c['birth_date_known']:.0%} of this group, more often for those who "
+               "rose, so the rates are probably too high. The pattern is the point.")
+
+    a, b = st.columns(2)
+    with a:
+        st.subheader("Lawyer or district judge")
+        rate_chart(history["entry"], axis)
+    with b:
+        st.subheader("Men and women")
+        rate_chart(history["gender"], axis)
+
+    st.subheader("Where you stand matters")
+    st.write("Share who later reached the Supreme Court, by years left before retiring and all-India seniority, "
+             "for judges who were not yet Chief Justice and for Chief Justices. A dash means too few to say.")
+    for cj, title in ((0, "Not yet Chief Justice"), (1, "Already Chief Justice")):
+        cells = {(r["years_left"], r["seniority"]): r for r in history["grid"]["fine"] if r["is_cj"] == cj}
+        grid = pd.DataFrame(
+            [[f"{cells[(y, n)]['reached_sc']:.0%}" if (y, n) in cells and cells[(y, n)]["judges"] >= paths.MIN_GROUP
+              else "–" for n in paths.RANK_NAMES] for y in paths.YL_NAMES],
+            index=pd.Index([f"{y} years" for y in paths.YL_NAMES], name="Years left"),
+            columns=[f"Seniority {n}" for n in paths.RANK_NAMES])
+        st.markdown(f"**{title}**")
+        st.dataframe(grid, width="stretch")
+
+    st.subheader("By parent High Court")
+    courts_rows = sorted(history["parent_hc"], key=lambda r: -r["reached_sc"])
+    rate_chart([r for r in courts_rows if r["judges"] >= paths.MIN_GROUP], axis)
+
+
+def court_study():
+    """Findings from study/, which tests them more strictly than the counts above."""
+    path = STUDY / "results.json"
+    if not path.exists():
+        return
+    r = json.loads(path.read_text())
+    st.subheader("Does it matter which High Court a judge is sent to head?")
+    courts, sens = r["courts"], {x["years"]: x for x in r["sensitivity"]}
+    st.markdown(f"""
+**Maybe a little, but no single court can be shown to matter.** Among {r['sample']['chief_justices']} judges first
+made Chief Justice in {r['window'][0]}–{r['window'][1]}, rates differ by court more than chance would usually
+give. Most of that comes from one court with no elevations; without it the difference could easily be chance. With
+about {r['typical_court_n']:.0f} judges per court, only a gap of around {r['detectable_gap'] * 100:.0f} points would
+show up reliably.""")
+    rows = courts["rows"]
+    st.dataframe(pd.DataFrame({"First court headed": [x["court"] for x in rows],
+                               "Elevated": [f"{x['k']} of {x['n']}" for x in rows],
+                               "Share": [pct(x["rate"]) for x in rows],
+                               "Typical years left": [round(x["median_years_left"], 1) for x in rows]}),
+                 hide_index=True, width="stretch")
+    st.caption("A low share need not mean the posting hurts: a court may be given to judges already unlikely to "
+               "rise. These are associations, not causes.")
+    six = sens[6]
+    st.markdown(f"**Allowing for the missing transfer records**, ordinary judges moved within six years would have "
+                f"reached the Supreme Court {pct(six['moved_corrected'])} of the time against "
+                f"{pct(six['unmoved_corrected'])} for those not moved. That rests on an assumption that cannot be "
+                "tested here.")
+    paper = STUDY / "paper.docx"
+    if paper.exists():
+        st.download_button("Download the full working paper (Word)", paper.read_bytes(),
+                           "high_court_postings_working_paper.docx")
 
 
 def high_courts():
@@ -268,6 +585,8 @@ def high_courts():
               color_discrete_map={"Above": BLUE, "Below": RED},
               labels={"x": "Seats above or below a proportional share"})
     st.plotly_chart(fig, config=PLOT)
+    past = {r["group"]: r["reached_sc"] for r in history["parent_hc"]}
+    t["past judges who reached it"] = [pct(past[c]) if c in past else "–" for c in t.index]
     best = ranked("y2").groupby("parent_hc", sort=False).first()
     t["leading candidate"] = best["name"]
     t["their 2-year chance"] = best[f"{prefix}_y2"].map(pct)
@@ -280,6 +599,8 @@ def high_courts():
 
 def collegium():
     st.header("Collegium and vacancies")
+    st.write("The collegium is the Chief Justice of India and the four next most senior Supreme Court judges. "
+             "It recommends who joins the Court, so who sits on it, and when seats open, both matter.")
     serving = bench.sort_values(["appointed", "rank"])
     st.subheader("Current collegium for Supreme Court appointments")
     st.dataframe(serving.head(5)[["name", "parent_hc", "appointed", "retires"]].rename(columns={
@@ -302,33 +623,41 @@ def collegium():
 
 
 def method():
-    st.header("How well it has worked")
-    results = report["models"][kind]
-    st.write("Each test year is scored by a model that saw only earlier outcomes.")
-    lines = []
-    for label, h in HORIZONS.items():
-        r = results[h]
-        for who, key in ((f"{model_name} model", "model"), ("Seniority only", "baseline")):
-            m = r[key]
-            lines.append({"Question": label, "Method": who,
-                          "Test years": f"{r['test_years'][0]}–{r['test_years'][-1]}",
-                          "Elevated judges found in top 20": f"{m['found_in_top20']:.0%}",
-                          "Found in top 50": f"{m['found_in_top50']:.0%}",
-                          "Ranking score (AUC, 0.5 = chance)": f"{m['auc']:.3f}"})
-    st.dataframe(pd.DataFrame(lines), hide_index=True, width="stretch")
-    st.subheader("Does a stated chance come true that often?")
-    label, h = horizon_picker("keep_method_horizon")
-    cal = pd.DataFrame(results[h]["calibration"])
-    st.dataframe(pd.DataFrame({"Average chance stated": cal.predicted.map(pct),
-                               "Share actually elevated": cal.actual.map(pct), "Cases": cal.rows}),
-                 hide_index=True, width="stretch")
+    st.header("How it works, and how well")
     st.markdown("""
-**Read the numbers with these limits**
-- High estimates have run optimistic: check the last rows of the table above.
+1. **Learn from the past.** For each year from 1998, take every High Court judge then sitting, and note who
+   later reached the Supreme Court.
+2. **Find the patterns.** The model weighs seniority, years left, Chief Justice record and the other factors.
+3. **Apply them today.** Each sitting judge is scored on the same factors.
+4. **Check honestly.** It is tested on years it had not seen, against simply ranking by seniority.
+""")
+    results = report["models"][kind]
+    label, h = horizon_picker("keep_method_horizon")
+    r = results[h]
+    m, base = r["model"], r["baseline"]
+    st.subheader("Does it pick the right people?")
+    a, b = st.columns(2)
+    a.metric("Of every 10 judges elevated, in its top 20", f"{m['found_in_top20'] * 10:.1f}",
+             f"{(m['found_in_top20'] - base['found_in_top20']) * 10:+.1f} against seniority alone", border=True)
+    b.metric("Of every 10 judges elevated, in its top 50", f"{m['found_in_top50'] * 10:.1f}",
+             f"{(m['found_in_top50'] - base['found_in_top50']) * 10:+.1f} against seniority alone", border=True)
+    st.caption(f"Tested on {r['test_years'][0]}–{r['test_years'][-1]}, about {r['rows'] // len(r['test_years'])} "
+               "judges each year.")
+    st.subheader("When it gives a chance, does it come true that often?")
+    cal = pd.DataFrame(r["calibration"])
+    st.dataframe(pd.DataFrame({"When it said about": cal.predicted.map(pct),
+                               "It actually happened": cal.actual.map(pct), "Times tested": cal.rows}),
+                 hide_index=True, width="stretch")
+    with st.expander("Technical detail"):
+        st.write(f"Model: {model_name}. AUC {m['auc']:.3f} against {base['auc']:.3f} for seniority alone "
+                 f"(0.5 is chance). Brier score {m['brier']:.4f} against {base['brier']:.4f} (lower is better). "
+                 f"{r['elevations']} elevations in {r['rows']:,} test cases.")
+    st.markdown("""
+**Limits**
+- High estimates have run optimistic: compare the last rows of the table above.
 - Training history ends in 2022, the latest year the historical dataset covers completely.
 - About 45% of past judges have no published birth date; their retirement date is assumed.
 - The model knows nothing about judgments, integrity concerns, government objections or private consultations.
-- Caste, religion and region within a state are not modelled.
 - Judgment counts were tested as a predictor on 2014–2022 and did not improve the results, so they are not used.
 """)
 
@@ -337,16 +666,17 @@ PAGES = {
     "overview": st.Page(overview, title="Overview", icon="⚖️", default=True),
     "rankings": st.Page(rankings, title="Rankings", url_path="rankings"),
     "judge": st.Page(judge, title="Judge", url_path="judge"),
+    "paths": st.Page(career_paths, title="Career paths", url_path="career-paths"),
     "compare": st.Page(compare, title="Compare", url_path="compare"),
     "courts": st.Page(high_courts, title="High Courts", url_path="high-courts"),
     "collegium": st.Page(collegium, title="Collegium", url_path="collegium"),
-    "method": st.Page(method, title="Method", url_path="method"),
+    "method": st.Page(method, title="How it works", url_path="method"),
 }
 page = st.navigation(list(PAGES.values()), position="top")
 
 st.session_state.setdefault("keep_model", "Statistical")
 model_name = st.sidebar.radio("Model", list(MODELS), key="keep_model",
-                              help="Both are tested on the Method page.")
+                              help="Both are tested on the How it works page.")
 kind, prefix = MODELS[model_name]
 st.sidebar.caption(f"Data collected {asof['collected']}. Refreshes when a week old.")
 if warning:

@@ -83,7 +83,7 @@ def test_outputs_are_complete_and_coherent():
     bench = pd.read_csv(common.DATA / "sc_bench.csv")
     assert len(s) == courts.working.sum()  # SPEC 1
     assert not s[["name", "parent_hc", "retires", "appointed", "ais"]].isna().any().any()  # SPEC 2
-    assert not s.duplicated(["name", "appointed"]).any()
+    assert s["name"].is_unique
     assert not any(common.same_full_name(a, b) for a in s["name"] for b in bench["name"])
     for prefix in "pt":
         y1, y2, ever = (s[f"{prefix}_{h}"] for h in ("y1", "y2", "ever"))
@@ -106,3 +106,61 @@ def test_failed_refresh_keeps_old_data_but_first_build_fails_loudly(monkeypatch)
     monkeypatch.setattr(bootstrap, "age_days", lambda: None)
     with pytest.raises(collect.SourceChanged):
         bootstrap.ensure()
+
+
+@pytest.mark.parametrize("value, expected", [(1.9, "under 2"), (2.0, "under 2"), (2.1, "2 to 4"), (30, "over 9")])
+def test_bands_include_their_upper_edge(value, expected):
+    from tracker import paths
+    assert paths.band(value, paths.YL_EDGES, paths.YL_NAMES) == expected
+
+
+def test_thin_groups_are_not_quoted():
+    from tracker import paths
+    cell = dict(is_cj=0, years_left="2 to 4", judges=3)
+    wide = dict(is_cj=0, years_left="2 to 4", judges=40)
+    data = {"grid": {"fine": [{**cell, "seniority": "1-25"}], "coarse": [wide]}}
+    got = paths.similar(data, 0, 3.0, 10)
+    assert got["judges"] == 40 and not got["matched_on_seniority"]
+    assert paths.similar(data, 1, 3.0, 10) is None
+
+
+def test_breakdown_arithmetic_adds_up():  # SPEC 14
+    import numpy as np
+    s = pd.read_csv(common.DATA / "scores.csv").set_index("name")
+    report = json.loads((common.DATA / "model_report.json").read_text())
+    for h in ("y1", "y2", "ever"):
+        f = pd.read_csv(common.DATA / f"factors_statistical_{h}.csv").set_index("name")
+        built = 1 / (1 + np.exp(-(report["models"]["statistical"][h]["start"] + f.sum(axis=1))))
+        shown = s.loc[built.index, f"p_{h}"]
+        assert (shown - built > -1e-6).all()  # only ever raised by the shorter-horizon floor
+        if h == "y1":
+            assert np.allclose(shown, built, atol=1e-6)
+
+
+def test_judges_who_share_a_name_get_distinct_labels():
+    law = pd.DataFrame({"name": ["A Kumar", "A Kumar", "B Singh", "B Singh", "C Rao"],
+                        "parent_hc": ["Patna", "Delhi", "Patna", "Patna", "Delhi"],
+                        "appointed": ["2015-01-01", "2016-01-01", "2017-01-01", "2025-01-01", "2018-01-01"]})
+    assert collect.distinct_names(law)["name"].tolist() == [
+        "A Kumar (Patna)", "A Kumar (Delhi)", "B Singh (Patna, 2017)", "B Singh (Patna, 2025)", "C Rao"]
+
+
+def test_court_odds_stay_finite_when_nobody_was_elevated():
+    analysis = pytest.importorskip("study.analysis")
+    x = pd.DataFrame({"here": [1] * 10 + [0] * 40})
+    y = pd.Series([0] * 10 + [1, 0] * 20)
+    got = analysis.firth(y, x, "here")
+    assert 0 < got["lo"] < got["or"] < 1 and got["hi"] < float("inf")
+
+
+def test_paper_numbers_match_the_results():  # SPEC 17
+    r = json.loads((common.ROOT / "study" / "results.json").read_text())
+    paper = common.ROOT / "study" / "paper.md"
+    if not paper.exists():
+        pytest.skip("the draft paper is kept locally")
+    text = paper.read_text()
+    assert f"{r['sample']['chief_justices']} judges" in text
+    assert f"p = {r['courts']['permutation_p']:.3f}" in text
+    for row in r["courts"]["rows"]:
+        assert f"| {row['court']} | {row['k']}/{row['n']} |" in text
+        assert 0 <= row["rate_lo"] <= row["rate"] + 1e-9 <= row["rate_hi"] + 1e-9 <= 1.01

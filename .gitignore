@@ -5,4 +5,8 @@ node_modules/
 data/
 test-results/
 playwright-report/
-
+# Unpublished draft paper: keep local
+study/paper.md
+study/paper.docx
+study/figures/
+study/write.py

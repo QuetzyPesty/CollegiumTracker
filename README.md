@@ -26,7 +26,7 @@ the models and rewrites `data/`. `data/` is not committed: the sources are not o
 | [Law Inc](https://law-inc.in/all-india-seniority.html) | Sitting judges, seniority, retirement | Dated on the page |
 | [OneCourt](https://onecourt.in) | Cross-check, permanent date, Bar/Service, Supreme Court bench | Rebuilt daily |
 | [TCPD-IJD](https://github.com/tcpd/Judiciary-Data) | History to train on (non-commercial use only) | Ends about 2022 |
-| Wikipedia | Every Supreme Court judge, to know who was elevated | Volunteer-edited |
+| Wikipedia | Every Supreme Court judge and High Court Chief Justice | Volunteer-edited |
 | [eCourts open data](https://github.com/vanga/indian-high-court-judgments) | Judgment counts (CC-BY-4.0) | Synced daily |
 
 Best future sources: OneCourt's JSON feed for day-to-day changes, checked against the Department of

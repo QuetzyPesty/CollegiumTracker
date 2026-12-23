@@ -98,6 +98,14 @@ def merge(law, one):
     return law, pool
 
 
+def distinct_names(law):
+    """Different judges can share a name, and the app looks judges up by it."""
+    shared = law["name"].duplicated(keep=False)
+    label = law["name"].where(~shared, law["name"] + " (" + law.parent_hc + ")")
+    again = label.duplicated(keep=False)
+    return law.assign(name=label.where(~again, label.str[:-1] + ", " + law.appointed.str[:4] + ")"))
+
+
 def diff(old, new):
     key = lambda d: {(r["name"], r.appointed): r for _, r in d.iterrows()}
     a, b = key(old), key(new)
@@ -132,6 +140,7 @@ def main(offline=False):
     law = law.drop(index=elevated)
 
     law, unmatched = merge(law, onecourt_judges(hc))
+    law = distinct_names(law)
     courts = pd.DataFrame(
         [{"court": court(c["name"]), "sanctioned": c["sanctioned"]} for c in hc["courts"].values()]
     )

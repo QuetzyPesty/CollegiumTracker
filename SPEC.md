@@ -21,11 +21,18 @@ and keep the underlying data current.
    "seniority only" baseline.
 7. Each prediction lists the factors that raised and lowered it.
 8. A missing value is shown as unknown, never filled with a guess.
-9. Caste or community appears only where publicly reported, with its source. It is not inferred from names.
+9. (Removed 2026-12-23) Caste or community field.
 10. Output per judge appears only if the measure can be computed for most courts; its limits are stated.
 11. The refresh command reports added, removed and changed judges, and fails loudly if a source changes shape.
 12. Runs on Streamlit hosting from a fresh copy: builds its own data, and keeps older data if a source fails.
 13. Usable on a phone screen; each judge's profile has its own link.
+14. Explains in plain language: a line-by-line breakdown under each judge's graph, past judges in the same
+    position, and what would change the estimate.
+15. A career paths page reports what happened to past judges (Chief Justice, transfers, age, entry route).
+16. The overview disclaimer reads: "This is a simple hypothetical math and stat exercise that deals in
+    hypotheticals completely divorced from the real world."
+17. Reports whether the High Court a judge moves to is associated with elevation, with uncertainty,
+    multiple-testing correction and robustness checks. The draft paper is not published.
 
 ## Out of scope
 - Direct elevation from the Bar to the Supreme Court.
