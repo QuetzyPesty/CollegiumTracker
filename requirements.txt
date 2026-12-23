@@ -1,5 +1,10 @@
-streamlit
-pandas
+pandas>=2.2
+numpy
+scikit-learn>=1.5
+streamlit>=1.50
 plotly
 requests
 beautifulsoup4
+lxml
+duckdb
+pyarrow

@@ -1,0 +1,19 @@
+{
+  "name": "collegium-tracker",
+  "version": "1.0.0",
+  "description": "track SC elevation prob",
+  "scripts": {
+    "start": ".venv/bin/streamlit run app.py --server.port ${PORT:-3005}",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:unit": ".venv/bin/pytest -q tests"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  },
+  "private": true
+}

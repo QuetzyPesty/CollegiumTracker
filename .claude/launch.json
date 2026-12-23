@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "collegium-tracker",
+      "runtimeExecutable": ".venv/bin/streamlit",
+      "runtimeArgs": [
+        "run",
+        "app.py",
+        "--server.port",
+        "3005",
+        "--server.headless",
+        "true"
+      ],
+      "port": 3005
+    }
+  ]
+}
