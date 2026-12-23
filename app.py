@@ -1,11 +1,21 @@
 """Supreme Court elevation tracker. Builds its own data on first start (tracker/bootstrap.py)."""
+import hashlib
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+
+# Hosting updates the files under a running server, which keeps the old `tracker` modules loaded while running
+# the new app.py. Drop them when the code changes. This cannot live in `tracker` itself: that copy may be stale.
+_code = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((Path(__file__).parent / "tracker").glob("*.py"))))
+if getattr(sys, "_tracker_code", None) != _code.hexdigest():
+    for _name in [m for m in sys.modules if m == "tracker" or m.startswith("tracker.")]:
+        del sys.modules[_name]
+    sys._tracker_code = _code.hexdigest()
 
 from tracker import bootstrap, paths
 from tracker.common import DATA
