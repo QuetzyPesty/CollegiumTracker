@@ -6,6 +6,7 @@ import re
 import pandas as pd
 import requests
 
+from . import chiefs
 from .common import DATA, RAW, court, name_similarity, name_tokens, same_full_name, surname_and_initials
 
 TCPD = "https://raw.githubusercontent.com/tcpd/Judiciary-Data/HEAD/TCPD_IJD_Judiciary_Dataset.csv"
@@ -171,10 +172,21 @@ def link(judges, sc):
     return judges, missed, matched_on_surname
 
 
+def add_chief_justices(judges):
+    """The biographies miss many Chief Justice spells, so add those from the full list of Chief Justices."""
+    spells = chiefs.load()
+    spells = spells[spells.acting == 0]
+    jid = chiefs.link(spells, judges)
+    first = spells[jid >= 0].groupby(jid[jid >= 0]).start.min()
+    listed = pd.Series(first.reindex(judges.index), judges.index).astype(judges.cj_since.dtype)
+    return judges.assign(cj_since=pd.concat([judges.cj_since, listed], axis=1).min(axis=1))
+
+
 def main():
     fetch_missing()
     sc = sc_roster()
     judges, stints = hc_judges()
+    judges = add_chief_justices(judges)
     judges, missed, loose = link(judges, sc)
     pd.DataFrame(loose, columns=["roster", "tcpd"]).to_csv(DATA / "loose_links.csv", index=False)
     recent = sc[(sc.sc_appointed >= "1998-01-01") & sc.hc_appointed.notna()]

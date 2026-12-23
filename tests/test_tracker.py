@@ -143,3 +143,24 @@ def test_judges_who_share_a_name_get_distinct_labels():
                         "appointed": ["2015-01-01", "2016-01-01", "2017-01-01", "2025-01-01", "2018-01-01"]})
     assert collect.distinct_names(law)["name"].tolist() == [
         "A Kumar (Patna)", "A Kumar (Delhi)", "B Singh (Patna, 2017)", "B Singh (Patna, 2025)", "C Rao"]
+
+
+def test_court_odds_stay_finite_when_nobody_was_elevated():
+    analysis = pytest.importorskip("study.analysis")
+    x = pd.DataFrame({"here": [1] * 10 + [0] * 40})
+    y = pd.Series([0] * 10 + [1, 0] * 20)
+    got = analysis.firth(y, x, "here")
+    assert 0 < got["lo"] < got["or"] < 1 and got["hi"] < float("inf")
+
+
+def test_paper_numbers_match_the_results():  # SPEC 17
+    r = json.loads((common.ROOT / "study" / "results.json").read_text())
+    paper = common.ROOT / "study" / "paper.md"
+    if not paper.exists():
+        pytest.skip("the draft paper is kept locally")
+    text = paper.read_text()
+    assert f"{r['sample']['chief_justices']} judges" in text
+    assert f"p = {r['courts']['permutation_p']:.3f}" in text
+    for row in r["courts"]["rows"]:
+        assert f"| {row['court']} | {row['k']}/{row['n']} |" in text
+        assert 0 <= row["rate_lo"] <= row["rate"] + 1e-9 <= row["rate_hi"] + 1e-9 <= 1.01

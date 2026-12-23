@@ -31,6 +31,8 @@ and keep the underlying data current.
 15. A career paths page reports what happened to past judges (Chief Justice, transfers, age, entry route).
 16. The overview disclaimer reads: "This is a simple hypothetical math and stat exercise that deals in
     hypotheticals completely divorced from the real world."
+17. Reports whether the High Court a judge moves to is associated with elevation, with uncertainty,
+    multiple-testing correction and robustness checks. The draft paper is not published.
 
 ## Out of scope
 - Direct elevation from the Bar to the Supreme Court.

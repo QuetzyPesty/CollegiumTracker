@@ -1,5 +1,6 @@
 """Supreme Court elevation tracker. Builds its own data on first start (tracker/bootstrap.py)."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -16,6 +17,7 @@ MODELS = {"Statistical": ("statistical", "p"), "Decision trees": ("trees", "t")}
 HORIZONS = {"Within 1 year": "y1", "Within 2 years": "y2", "Before retirement": "ever"}
 BLUE, GREEN, RED = "#2f4b8f", "#2e7d32", "#c62828"
 PLOT = {"displayModeBar": False}
+STUDY = Path(__file__).parent / "study"  # a dated snapshot, committed with the paper
 DISCLAIMER = ("This is a simple hypothetical math and stat exercise that deals in hypotheticals "
               "completely divorced from the real world.")
 # Factor -> what it measures. The direction and size come from the model, never from this text.
@@ -491,18 +493,20 @@ def career_paths():
     table = pd.DataFrame(table)
     worst = table.gap.abs().max()
     if worst < 0.05:
-        answer = "**Not in this data.** Compared like with like, moved and unmoved judges did about equally well."
+        answer = "**No clear difference in the raw records, but that cannot be taken at face value.**"
     else:
         answer = ("**There is a gap at some stages**, lower for moved judges." if table.gap.min() <= -0.05
                   else "**Moved judges did somewhat better** at some stages.")
     st.markdown(f"{answer} Each row looks at ordinary judges (not yet Chief Justice), appointed at 51 or "
                 "younger, at the same point in their careers, and asks who reached the Supreme Court.")
     st.dataframe(table.drop(columns="gap"), hide_index=True, width="stretch")
-    st.caption("Why a transfer happened is not recorded here, so a transfer made as a penalty cannot be told "
-               "apart from a routine one. The moved groups are small.")
+    st.caption("The biographies record moves less completely for judges who were not elevated, which can hide "
+               "a penalty. Why a transfer happened is not recorded either. The moved groups are small.")
     st.markdown("Without matching, the routes look very different, probably because moves and Chief Justice "
                 "postings happen to judges who have already lasted and risen:")
     rate_chart(history["route"], axis)
+
+    court_study()
 
     st.subheader("Age when first appointed")
     rate_chart(history["age"], axis)
@@ -533,6 +537,39 @@ def career_paths():
     st.subheader("By parent High Court")
     courts_rows = sorted(history["parent_hc"], key=lambda r: -r["reached_sc"])
     rate_chart([r for r in courts_rows if r["judges"] >= paths.MIN_GROUP], axis)
+
+
+def court_study():
+    """Findings from study/, which tests them more strictly than the counts above."""
+    path = STUDY / "results.json"
+    if not path.exists():
+        return
+    r = json.loads(path.read_text())
+    st.subheader("Does it matter which High Court a judge is sent to head?")
+    courts, sens = r["courts"], {x["years"]: x for x in r["sensitivity"]}
+    st.markdown(f"""
+**Maybe a little, but no single court can be shown to matter.** Among {r['sample']['chief_justices']} judges first
+made Chief Justice in {r['window'][0]}–{r['window'][1]}, rates differ by court more than chance would usually
+give. Most of that comes from one court with no elevations; without it the difference could easily be chance. With
+about {r['typical_court_n']:.0f} judges per court, only a gap of around {r['detectable_gap'] * 100:.0f} points would
+show up reliably.""")
+    rows = courts["rows"]
+    st.dataframe(pd.DataFrame({"First court headed": [x["court"] for x in rows],
+                               "Elevated": [f"{x['k']} of {x['n']}" for x in rows],
+                               "Share": [pct(x["rate"]) for x in rows],
+                               "Typical years left": [round(x["median_years_left"], 1) for x in rows]}),
+                 hide_index=True, width="stretch")
+    st.caption("A low share need not mean the posting hurts: a court may be given to judges already unlikely to "
+               "rise. These are associations, not causes.")
+    six = sens[6]
+    st.markdown(f"**Allowing for the missing transfer records**, ordinary judges moved within six years would have "
+                f"reached the Supreme Court {pct(six['moved_corrected'])} of the time against "
+                f"{pct(six['unmoved_corrected'])} for those not moved. That rests on an assumption that cannot be "
+                "tested here.")
+    paper = STUDY / "paper.docx"
+    if paper.exists():
+        st.download_button("Download the full working paper (Word)", paper.read_bytes(),
+                           "high_court_postings_working_paper.docx")
 
 
 def high_courts():

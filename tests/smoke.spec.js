@@ -76,7 +76,11 @@ test('career paths report past outcomes (SPEC 15)', async () => {
   await nav('Career paths');
   await heading('Does being moved to another High Court hurt?');
   await expect(main().getByTestId('stMetric')).toHaveCount(3);
-  await expect(main().getByTestId('stDataFrame')).toHaveCount(3);
+  await expect(main().getByTestId('stDataFrame')).toHaveCount(4);
+  await heading('Does it matter which High Court a judge is sent to head?'); // SPEC 17
+  if (require('fs').existsSync('study/paper.docx')) {
+    await expect(main().getByRole('button', { name: /working paper/ })).toBeVisible();
+  }
   await noAppError();
 });
 
