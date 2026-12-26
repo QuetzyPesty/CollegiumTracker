@@ -1,5 +1,6 @@
 """Supreme Court elevation tracker. Builds its own data on first start (tracker/bootstrap.py)."""
 import hashlib
+import html
 import json
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ if getattr(sys, "_tracker_code", None) != _code.hexdigest():
         del sys.modules[_name]
     sys._tracker_code = _code.hexdigest()
 
-from tracker import bootstrap, paths
+from tracker import bootstrap, outlook, paths
 from tracker.common import DATA
 from tracker.features import sanctioned_strength
 
@@ -78,6 +79,18 @@ def load(stamp):
     asof = json.loads((DATA / "asof.json").read_text())
     history = json.loads((DATA / "paths.json").read_text())
     return scores, bench, courts, report, asof, history, read("scenarios.csv"), read("judgments_current.csv")
+
+
+@st.cache_data
+def look_ahead(stamp):
+    """What is needed to score hypothetical cases, and the model's past picks."""
+    return (*outlook.load(), read("backtest_picks.csv"))
+
+
+@st.cache_data
+def seat_forecast(stamp):
+    params, pool, court_bench, _ = look_ahead(stamp)
+    return outlook.forecast(params, pool, court_bench, pd.Timestamp(report["scored_on"]))
 
 
 @st.cache_data
@@ -175,7 +188,7 @@ def chances(j):
         col.metric(label, pct(j[f"{prefix}_{h}"]), border=True)
 
 
-def facts(j):
+def fact_rows(j):
     cj = j.cj_since.strftime("%d %b %Y") if pd.notna(j.cj_since) else ("Acting" if j.acting_cj else "No")
     rows = {
         "Parent High Court": j.parent_hc,
@@ -199,7 +212,30 @@ def facts(j):
                 "(not used in the estimate)")
         else:
             rows["Judgments and orders"] = "Unknown"
-    return "\n".join(f"- **{k}:** {v}" for k, v in rows.items())
+    return rows
+
+
+def facts(j):
+    return "\n".join(f"- **{k}:** {v}" for k, v in fact_rows(j).items())
+
+
+def profile_page(j):
+    """A one-page, printable copy of a judge's profile."""
+    e = html.escape
+    row = lambda *cells: "<tr>" + "".join(f"<td>{e(str(c))}</td>" for c in cells) + "</tr>"
+    terms = breakdown(j["name"], "y2").head(6)
+    return f"""<!doctype html><meta charset="utf-8"><title>{e(j['name'])}</title>
+<style>body{{font:15px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1c2130}}
+h1{{margin-bottom:0;color:{BLUE}}} table{{border-collapse:collapse;width:100%;margin-bottom:1.5rem}}
+td{{border-bottom:1px solid #dde;padding:.35rem .5rem;vertical-align:top}} .note{{color:#667;font-size:13px}}</style>
+<h1>{e(j['name'])}</h1><p>{e(j.parent_hc)}, sitting at {e(j.current_hc)}</p>
+<p class="note">{e(DISCLAIMER)}</p>
+<h2>Estimated chance of reaching the Supreme Court</h2>
+<table>{''.join(row(label, pct(j[f'{prefix}_{h}'])) for label, h in HORIZONS.items())}</table>
+<h2>What moves it (within 2 years)</h2>
+<table>{''.join(row(f, factor_value(j, f)[0], ('raises ' if c > 0 else 'lowers ') + times(abs(c))[1:] + '×') for f, c in terms.items())}</table>
+<h2>Record</h2><table>{''.join(row(k, v) for k, v in fact_rows(j).items())}</table>
+<p class="note">{e(model_name)} model. Data collected {e(asof['collected'])}. Not a judgment of merit, and not official.</p>"""
 
 
 def bar(x, y, height, **kwargs):
@@ -211,30 +247,62 @@ def bar(x, y, height, **kwargs):
     return fig
 
 
+def watched():
+    """Followed judges. They live in the session and in the watchlist page's address."""
+    names = set(scores["name"])
+    if "watch" not in st.session_state:
+        st.session_state.watch = [n for n in st.query_params.get_all("watch") if n in names]
+        if st.session_state.watch:
+            st.session_state.keep_judges_view = "Watchlist"
+    return [n for n in st.session_state.watch if n in names]
+
+
+def follow_toggle(name):
+    mine = watched()
+    st.session_state.watch = [n for n in mine if n != name] if name in mine else [*mine, name]
+
+
+def section(label, options, key):
+    """Sub-pages. Only the chosen one runs."""
+    st.session_state.setdefault(key, options[0])
+    return st.segmented_control(label, options, key=key, required=True, label_visibility="collapsed")
+
+
 def overview():
     st.title("⚖️ Collegium Tracker")
     st.caption(DISCLAIMER)
-    leaving = bench[(bench.retires > today) & (bench.retires <= today + pd.DateOffset(years=1))]
+    found = st.selectbox("Find a judge", ranked("y2")["name"], index=None,
+                         placeholder="Type a sitting High Court judge's name")
+    if found:
+        open_judge(found)
+
+    st.subheader("Leading candidates")
+    label, h = horizon_picker("keep_overview_horizon")
+    for place, (col, (_, j)) in enumerate(zip(st.columns(3), ranked(h).head(3).iterrows()), 1):
+        with col.container(border=True):
+            st.metric(f"{ordinal(place)} · {j.parent_hc}", pct(j[f"{prefix}_{h}"]))
+            st.markdown(f"**{j['name']}**")
+            if st.button("Open profile", key=f"top{place}", width="stretch"):
+                open_judge(j["name"])
+    top = ranked(h).head(12).iloc[::-1]
+    fig = bar(top[f"{prefix}_{h}"] * 100, top["name"], 440, text=[pct(v) for v in top[f"{prefix}_{h}"]],
+              color_discrete_sequence=[BLUE], labels={"x": f"Estimated chance, {label.lower()} (%)"})
+    st.plotly_chart(fig, config=PLOT)
+    st.info("High percentages have run optimistic in testing. Read them as a ranking first. "
+            "The Track record page shows how often they came true.")
+
+    st.subheader("The Supreme Court")
     upcoming = bench[bench.retires > today].sort_values("retires")
+    leaving = upcoming[upcoming.retires <= today + pd.DateOffset(years=1)]
     a, b, c, d = st.columns(4)
     a.metric("Sitting High Court judges", f"{len(scores):,}", border=True)
     b.metric("Supreme Court seats filled", f"{len(bench)} of {strength}", border=True)
     c.metric("Retiring from it within a year", len(leaving), border=True)
     d.metric("Next retirement", upcoming.retires.iloc[0].strftime("%d %b %Y") if len(upcoming) else "None",
              border=True)
+    if st.button("See who is likeliest for each coming seat"):
+        st.switch_page(PAGES["ahead"])
 
-    st.subheader("Leading candidates")
-    label, h = horizon_picker("keep_overview_horizon")
-    top = ranked(h).head(12).iloc[::-1]
-    fig = bar(top[f"{prefix}_{h}"] * 100, top["name"], 440, text=[pct(v) for v in top[f"{prefix}_{h}"]],
-              color_discrete_sequence=[BLUE], labels={"x": f"Estimated chance, {label.lower()} (%)"})
-    st.plotly_chart(fig, config=PLOT)
-    left, right = st.columns([3, 1], vertical_alignment="bottom")
-    pick = left.selectbox("Look one up", ranked(h)["name"], index=None, placeholder="Type a judge's name")
-    if right.button("Open profile", disabled=pick is None, width="stretch"):
-        open_judge(pick)
-    st.info("High percentages have run optimistic in testing. Read them as a ranking first. "
-            "The How it works page shows how often they came true.")
     st.subheader("What past careers show")
     c, t = history["cohort"], history["timing"]
     young = {r["group"]: r["reached_sc"] for r in history["age"]}
@@ -249,11 +317,10 @@ def overview():
   {t['years_hc_to_cj']:.0f} years on a High Court before becoming Chief Justice.
 """)
     if st.button("See career paths"):
-        st.switch_page(PAGES["paths"])
+        st.switch_page(PAGES["patterns"])
 
 
 def rankings():
-    st.header("All judges")
     a, b = st.columns([3, 2])
     query = a.text_input("Search by name", key="keep_query")
     with b:
@@ -370,8 +437,66 @@ def comparable(j):
                "disagree a lot, treat the estimate with extra doubt.")
 
 
+def scenario_builder(j, name):
+    params, pool, court_bench, _ = look_ahead(STAMP)
+    st.subheader("Build a scenario")
+    a, b = st.columns(2)
+    changes, moves = {}, {"Never": None, "Today": 0, "In 6 months": 6, "In 1 year": 12, "In 2 years": 24}
+    if j.is_cj:
+        if a.toggle("Imagine this judge were not a Chief Justice", key=f"wi_cj_{name}"):
+            changes["not_chief"] = True
+        months = 0
+    else:
+        moves = {k: v for k, v in moves.items() if v is None or v < j.yrs_left * 12}
+        months = moves[a.selectbox("Becomes a Chief Justice", list(moves), key=f"wi_cj_{name}")]
+        if months is not None:
+            changes["chief_from"] = today + pd.DateOffset(months=months)
+    posting = b.selectbox("Posting", ["As now", "At the parent High Court", "At another High Court"],
+                          key=f"wi_post_{name}")
+    if posting != "As now":
+        changes["posting"] = "home" if posting == "At the parent High Court" else "away"
+    seats = a.slider("Change in parent High Court judges on the Supreme Court", -2, 2, 0, key=f"wi_seats_{name}")
+    if seats:
+        changes["seats"] = seats
+    colleague = b.selectbox("Parent High Court colleague on the collegium", ["As now", "Yes", "No"],
+                            key=f"wi_col_{name}")
+    if colleague != "As now":
+        changes["colleague"] = int(colleague == "Yes")
+    st.caption("The model knows only whether a judge serves outside the parent High Court, not which court.")
+
+    when = today + pd.DateOffset(months=months or 0)
+    before = outlook.estimate(params, pool, court_bench, name, when, today)
+    after = outlook.estimate(params, pool, court_bench, name, when, today, **changes)
+    if before is None or after is None:
+        st.write("This judge will have retired by then.")
+        return
+    st.markdown(f"**With these changes, judged {'today' if not months else 'on ' + when.strftime('%d %b %Y')}**")
+    for col, (label, h) in zip(st.columns(3), HORIZONS.items()):
+        move = (after[h] - before[h]) * 100
+        col.metric(label, pct(after[h]), f"{move:+.0f} points" if round(move) else None, border=True)
+
+    st.subheader("Where the chance is heading")
+    label, h = horizon_picker("keep_path", "Chance shown")
+    lines = [outlook.trajectory(params, pool, court_bench, name, today).assign(Path="As things stand")]
+    if changes:
+        lines.append(outlook.trajectory(params, pool, court_bench, name, today, **changes).assign(Path="Your scenario"))
+    data = pd.concat(lines)
+    data["chance"] = data[h] * 100
+    fig = px.line(data, x="date", y="chance", color="Path", markers=True,
+                  color_discrete_map={"As things stand": BLUE, "Your scenario": GREEN},
+                  labels={"date": "Judged on", "chance": f"{label} (%)"})
+    fig.update_layout(height=340, margin=dict(l=0, r=0, t=8, b=0), legend=dict(orientation="h", title="", y=1.15))
+    fig.update_yaxes(rangemode="tozero", fixedrange=True)
+    fig.update_xaxes(fixedrange=True)
+    st.plotly_chart(fig, config=PLOT)
+    st.caption("Each point asks the statistical model again on that date, up to retirement or eight years. It "
+               "assumes no new appointments and no new Chief Justices beyond your scenario, so later points are "
+               "rougher.")
+
+
 def what_if(j, name):
-    st.subheader("What could change it")
+    scenario_builder(j, name)
+    st.subheader("Quick checks")
     rows = scenarios[scenarios["name"] == name]
     table = pd.DataFrame({"If": ["As things stand", *rows.scenario],
                           "Within 2 years": [pct(j.p_y2), *map(pct, rows.y2)],
@@ -393,6 +518,10 @@ def judge():
     j = scores[scores["name"] == picked].iloc[0]
     st.header(picked)
     st.caption(f"{j.parent_hc} · sitting at {j.current_hc} · {j.yrs_left:.1f} years to retirement")
+    a, b = st.columns(2)
+    a.button("★ Following" if picked in watched() else "☆ Follow", key="follow", width="stretch",
+             on_click=follow_toggle, args=(picked,))
+    b.download_button("Download one-page profile", profile_page(j), f"{picked}.html", "text/html", width="stretch")
     chances(j)
     place = int((scores[f"{prefix}_y2"] > j[f"{prefix}_y2"]).sum()) + 1
     terms = breakdown(picked, "y2")
@@ -405,28 +534,32 @@ def judge():
         summary += f" The biggest drag: **{hurts.index[0]}**."
     st.markdown(summary)
 
-    st.subheader("What moves the estimate")
-    label, h = horizon_picker("keep_explain", "Explain")
-    row = breakdown(picked, h).iloc[::-1]
-    fig = bar(row.values, row.index, 80 + 34 * len(row), color=["Raises" if v > 0 else "Lowers" for v in row.values],
-              color_discrete_map={"Raises": GREEN, "Lowers": RED},
-              labels={"x": "Lowers  ←  compared with the average judge  →  Raises"})
-    st.plotly_chart(fig, config=PLOT)
-    st.caption("Longer bars matter more. A bar of 0.7 doubles or halves the odds; a bar of 2.3 changes them "
-               "about tenfold.")
-    explain(j, picked, h, label)
-    comparable(j)
-    what_if(j, picked)
-    st.subheader("Record")
-    st.markdown(facts(j))
-    st.caption("Sources: [Law Inc](https://law-inc.in/all-india-seniority.html) (seniority, retirement), "
-               "[OneCourt](https://onecourt.in/High_Court_Judges) (permanent date, Bar or Service), "
-               "[eCourts open data](https://github.com/vanga/indian-high-court-judgments) (judgment counts, "
-               "CC-BY-4.0: uploaded records, not an official disposal rate; some courts are missing).")
+    overview_tab, why, change, record = st.tabs(["Summary", "Why", "What if", "Record"])
+    with overview_tab:
+        comparable(j)
+    with why:
+        st.subheader("What moves the estimate")
+        label, h = horizon_picker("keep_explain", "Explain")
+        row = breakdown(picked, h).iloc[::-1]
+        fig = bar(row.values, row.index, 80 + 34 * len(row),
+                  color=["Raises" if v > 0 else "Lowers" for v in row.values],
+                  color_discrete_map={"Raises": GREEN, "Lowers": RED},
+                  labels={"x": "Lowers  ←  compared with the average judge  →  Raises"})
+        st.plotly_chart(fig, config=PLOT)
+        st.caption("Longer bars matter more. A bar of 0.7 doubles or halves the odds; a bar of 2.3 changes them "
+                   "about tenfold.")
+        explain(j, picked, h, label)
+    with change:
+        what_if(j, picked)
+    with record:
+        st.markdown(facts(j))
+        st.caption("Sources: [Law Inc](https://law-inc.in/all-india-seniority.html) (seniority, retirement), "
+                   "[OneCourt](https://onecourt.in/High_Court_Judges) (permanent date, Bar or Service), "
+                   "[eCourts open data](https://github.com/vanga/indian-high-court-judgments) (judgment counts, "
+                   "CC-BY-4.0: uploaded records, not an official disposal rate; some courts are missing).")
 
 
 def compare():
-    st.header("Compare two judges")
     names = ranked("y2")["name"].tolist()
     a, b = st.columns(2)
     picks = [a.selectbox("First judge", names, index=0), b.selectbox("Second judge", names, index=1)]
@@ -456,6 +589,116 @@ def compare():
                 f"**{picks[0] if gap.iloc[0] > 0 else picks[1]}**. {MEANING[gap.index[0]]}")
 
 
+def watchlist():
+    names = watched()
+    add = st.selectbox("Follow a judge", [n for n in ranked("y2")["name"] if n not in names], index=None,
+                       placeholder="Type a name to add")
+    if add:
+        follow_toggle(add)
+        st.rerun()
+    if not names:
+        st.write("You are not following anyone yet. Add a name above, or press Follow on a judge's profile.")
+        return
+    view = ranked("y2")
+    view = view[view["name"].isin(names)]
+    later = scenarios[scenarios.scenario == "One year from now, nothing else changed"].set_index("name").y2
+    table = pd.DataFrame({
+        "Judge": view["name"],
+        **{label: view[f"{prefix}_{h}"].map(pct) for label, h in HORIZONS.items()},
+        "Within 2 years, asked a year from now": [pct(later[n]) if n in later else "Retired" for n in view["name"]],
+        "Years left": view.yrs_left.round(1),
+    })
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        "Judge": st.column_config.TextColumn(pinned=True)})
+    a, b = st.columns([3, 1], vertical_alignment="bottom")
+    pick = a.selectbox("Open or remove", view["name"], key="watch_pick")
+    with b:
+        if st.button("Open profile", key="watch_open", width="stretch"):
+            open_judge(pick)
+        st.button("Stop following", width="stretch", on_click=follow_toggle, args=(pick,))
+    st.query_params["watch"] = names
+    st.caption("Bookmark this page to keep your list: the names are in its address. The look a year ahead "
+               "comes from the statistical model.")
+
+
+def judges():
+    st.header("Judges")
+    watched()
+    view = section("View", ["All judges", "Compare", "Watchlist"], "keep_judges_view")
+    {"All judges": rankings, "Compare": compare, "Watchlist": watchlist}[view]()
+
+
+def seats():
+    st.subheader("Seat forecast")
+    st.write("For each Supreme Court seat open now or falling due in the next three years: who the model would "
+             "rate highest on that date.")
+    st.warning("This is the most speculative page. The model was tested on who got elevated, never on who filled "
+               "a particular seat. It assumes no new appointments and no new Chief Justices before each date, "
+               "which favours judges who are Chief Justices today.")
+    found = seat_forecast(STAMP)
+    named = lambda row: f"{row['name']} ({pct(row['p'])})"
+    table = pd.DataFrame([{
+        "Seat falls due": s["date"],
+        "Who is leaving": s["retiring"] or "Empty now",
+        "Likeliest": named(s["top"].iloc[0]),
+        "Then": ", ".join(named(r) for _, r in s["top"].iloc[1:3].iterrows()),
+        "Best from the same High Court": named(s["same_court"]) if s["same_court"] else "–",
+        "If seats went in turn": s["in_turn"],
+    } for s in found])
+    st.dataframe(table, hide_index=True, width="stretch",
+                 column_config={"Seat falls due": st.column_config.DateColumn(format="DD MMM YYYY")})
+    st.caption("Percentages are the chance of elevation within a year of that date, for any seat, not for this "
+               "one. “In turn” hands each seat to the highest-rated judge not already given an earlier one.")
+    label = lambda i: f"{found[i]['date']:%d %b %Y} · {found[i]['retiring'] or 'empty seat'}"
+    i = st.selectbox("Look closer at one seat", range(len(found)), format_func=label)
+    if i is None:
+        return
+    top = found[i]["top"]
+    st.dataframe(pd.DataFrame({"Judge": top["name"], "Parent HC": top.parent_hc, "Sitting at": top.current_hc,
+                               "Within a year of that date": top.p.map(pct)}), hide_index=True, width="stretch")
+
+
+def time_machine():
+    st.subheader("Time machine")
+    st.write("Go back to 1 January of a past year. See whom the model would have named, using only what had "
+             "happened by then, and who actually made it.")
+    past = look_ahead(STAMP)[3]
+    past = past[past.kind == kind]
+    a, b = st.columns(2)
+    horizon = a.segmented_control("Outcome", ["Within 2 years", "Ever"], default="Within 2 years", required=True,
+                                  key="keep_tm_outcome")
+    past = past[past.horizon == ("y2" if horizon == "Within 2 years" else "ever")]
+    years = sorted(past.year.unique())
+    if st.session_state.get("keep_tm_year") not in years:
+        st.session_state.keep_tm_year = years[len(years) // 2]
+    year = b.selectbox("Year", years, key="keep_tm_year")
+    past = past[past.year == year]
+    top, made = past[past["rank"] <= 20], past[past.reached == 1]
+    hits = int(top.reached.sum())
+    a, b, c = st.columns(3)
+    a.metric("Of its top 20, elevated", f"{hits}", border=True)
+    b.metric("Elevated in all", f"{len(made)}", border=True)
+    c.metric("Of those, it had in the top 20", f"{hits} of {len(made)}", border=True)
+
+    def show(rows):
+        st.dataframe(pd.DataFrame({
+            "Rank": rows["rank"], "Judge": rows["name"], "Parent HC": rows.parent_hc, "Chance given": rows.p.map(pct),
+            "What happened": [f"✅ Elevated in {int(y)}" if r else
+                              (f"Elevated later, in {int(y)}" if pd.notna(y) else "Not elevated")
+                              for r, y in zip(rows.reached, rows.sc_year)],
+        }), hide_index=True, width="stretch")
+
+    st.markdown(f"**The model's top 20 on 1 January {year}**")
+    show(top)
+    missed = made[made["rank"] > 20]
+    if len(missed):
+        st.markdown("**Those it missed**")
+        show(missed)
+    st.caption("The ranking was made without knowledge of later years. The percentages are adjusted using the "
+               "model's record in the other test years." + (
+                   " “Ever” can only be tested on 2009, 2012 and 2015." if horizon == "Ever" else ""))
+
+
 def rate_chart(rows, title, names=None):
     order = rows[::-1]
     labels = [f"{r['group']} ({r['judges']:,} judges)" for r in order]
@@ -466,7 +709,6 @@ def rate_chart(rows, title, names=None):
 
 
 def career_paths():
-    st.header("Career paths")
     c, t = history["cohort"], history["timing"]
     st.write(f"What happened to the {c['judges']:,} judges appointed to High Courts from {c['from']} to "
              f"{c['to']}. These are head-counts, not model estimates.")
@@ -576,7 +818,7 @@ show up reliably.""")
 
 
 def high_courts():
-    st.header("High Courts on the Supreme Court")
+    st.subheader("High Courts on the Supreme Court")
     parents = scores.parent_hc.value_counts()
     t = courts.set_index("court")
     t["judges from this HC"] = parents.reindex(t.index).fillna(0).astype(int)
@@ -601,7 +843,6 @@ def high_courts():
 
 
 def collegium():
-    st.header("Collegium and vacancies")
     st.write("The collegium is the Chief Justice of India and the four next most senior Supreme Court judges. "
              "It recommends who joins the Court, so who sits on it, and when seats open, both matter.")
     serving = bench.sort_values(["appointed", "rank"])
@@ -626,7 +867,7 @@ def collegium():
 
 
 def method():
-    st.header("How it works, and how well")
+    st.subheader("How it works, and how well")
     st.markdown("""
 1. **Learn from the past.** For each year from 1998, take every High Court judge then sitting, and note who
    later reached the Supreme Court.
@@ -665,21 +906,36 @@ def method():
 """)
 
 
+def ahead():
+    st.header("Look ahead")
+    {"Seat forecast": seats, "Collegium": collegium}[section("View", ["Seat forecast", "Collegium"], "keep_ahead")]()
+
+
+def patterns():
+    st.header("Past patterns")
+    views = {"Career paths": career_paths, "High Courts": high_courts}
+    views[section("View", list(views), "keep_patterns")]()
+
+
+def record():
+    st.header("Track record")
+    views = {"Time machine": time_machine, "How it works": method}
+    views[section("View", list(views), "keep_record")]()
+
+
 PAGES = {
-    "overview": st.Page(overview, title="Overview", icon="⚖️", default=True),
-    "rankings": st.Page(rankings, title="Rankings", url_path="rankings"),
-    "judge": st.Page(judge, title="Judge", url_path="judge"),
-    "paths": st.Page(career_paths, title="Career paths", url_path="career-paths"),
-    "compare": st.Page(compare, title="Compare", url_path="compare"),
-    "courts": st.Page(high_courts, title="High Courts", url_path="high-courts"),
-    "collegium": st.Page(collegium, title="Collegium", url_path="collegium"),
-    "method": st.Page(method, title="How it works", url_path="method"),
+    "overview": st.Page(overview, title="Home", icon="⚖️", default=True),
+    "judges": st.Page(judges, title="Judges", url_path="judges"),
+    "ahead": st.Page(ahead, title="Look ahead", url_path="look-ahead"),
+    "patterns": st.Page(patterns, title="Patterns", url_path="patterns"),
+    "record": st.Page(record, title="Track record", url_path="track-record"),
+    "judge": st.Page(judge, title="Judge", url_path="judge", visibility="hidden"),
 }
 page = st.navigation(list(PAGES.values()), position="top")
 
 st.session_state.setdefault("keep_model", "Statistical")
 model_name = st.sidebar.radio("Model", list(MODELS), key="keep_model",
-                              help="Both are tested on the How it works page.")
+                              help="Both are tested on the Track record page. Seat forecasts and scenarios use the statistical one.")
 kind, prefix = MODELS[model_name]
 st.sidebar.caption(f"Data collected {asof['collected']}. Refreshes when a week old.")
 if warning:

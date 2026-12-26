@@ -1,6 +1,7 @@
 # No server settings here: Streamlit's hosting sets its own port.
 [theme]
 primaryColor = "#2f4b8f"
+baseRadius = "medium"
 
 [browser]
 gatherUsageStats = false

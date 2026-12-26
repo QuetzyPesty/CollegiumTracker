@@ -8,6 +8,7 @@ and keep the underlying data current.
 - A reader looks up a judge and sees their chance, the factors behind it, and the sources of each fact.
 - A reader ranks or filters judges by High Court, gender, chief justice status or years left.
 - A reader sees the current collegium, coming Supreme Court vacancies and each High Court's representation.
+- A reader explores what could happen next, checks the model against past years and follows chosen judges.
 - The maintainer refreshes the data with one command and sees what changed.
 
 ## Acceptance criteria
@@ -33,6 +34,15 @@ and keep the underlying data current.
     hypotheticals completely divorced from the real world."
 17. Reports whether the High Court a judge moves to is associated with elevation, with uncertainty,
     multiple-testing correction and robustness checks. The draft paper is not published.
+18. (Added 2026-12-26) For each Supreme Court seat open or due within three years, shows who the model rates
+    highest on that date, and says this use is untested.
+19. (Added 2026-12-26) A reader can change one judge's circumstances (Chief Justice and when, posting, parent
+    court seats, collegium colleague) and see the chance, now and over the coming years.
+20. (Added 2026-12-26) A reader can pick a past year and see the model's top 20 beside what happened,
+    including the elevations it missed.
+21. (Added 2026-12-26) A reader can follow judges; the list is kept in the page address, with no accounts.
+22. (Added 2026-12-26) Five top-level pages; a judge's profile has Summary, Why, What if and Record sections
+    and downloads as a one-page document.
 
 ## Out of scope
 - Direct elevation from the Bar to the Supreme Court.
