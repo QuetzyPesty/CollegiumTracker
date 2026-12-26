@@ -9,7 +9,8 @@ from .common import DATA, code_version
 
 MAX_AGE_DAYS = 7
 RETRY_SECONDS = 3600  # after a failed refresh, do not hammer the sources on every page load
-NEEDED = ("model_report.json", "paths.json", "scenarios.csv", "asof.json")
+NEEDED = ("model_report.json", "paths.json", "scenarios.csv", "asof.json", "model_params.json",
+          "backtest_picks.csv")
 
 _lock = threading.Lock()  # one visitor builds; the others wait for it
 _failed = {"at": float("-inf"), "warning": None}

@@ -7,3 +7,6 @@
 | T3 | Model and walk-forward backtest | done | `.venv/bin/python -m tracker.model` | see git log |
 | T4 | Streamlit app | done | `npm test` | see git log |
 | T5 | Judgment counts, only if reliable | done | backtest comparison: no gain, shown only | see git log |
+| T6 | Five-page layout, tabbed judge profile, download | done | `npm test` | see git log |
+| T7 | Seat forecast, scenario builder, trajectory | done | `.venv/bin/pytest -q tests && npm test` | see git log |
+| T8 | Time machine and watchlist | done | `.venv/bin/pytest -q tests && npm test` | see git log |

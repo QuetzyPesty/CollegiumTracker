@@ -78,7 +78,8 @@ def calibrator(predicted, outcome):
     def correct(p):
         return m.predict_proba(logit(p).reshape(-1, 1))[:, 1]
 
-    correct.slope = float(m.coef_[0][0])  # log-odds after correction = slope * before + constant
+    # log-odds after correction = slope * before + constant
+    correct.slope, correct.const = float(m.coef_[0][0]), float(m.intercept_[0])
     return correct
 
 
@@ -129,7 +130,20 @@ def backtest(p, label, kind):
     result = evaluate(test)
     result["birth_date_known_only"] = evaluate(test[test.dob_known == 1])
     result["test_years"] = sorted(int(y) for y in test.year.unique())
-    return result, calibrator(test.raw, test.label)
+    return result, calibrator(test.raw, test.label), test
+
+
+def picks(test, j):
+    """For the time machine: each test year's top 20, and everyone who was in fact elevated."""
+    test = test.sort_values(["year", "model"], ascending=[True, False]).copy()
+    test["rank"] = test.groupby("year").cumcount() + 1
+    test = test[(test["rank"] <= 20) | (test.label == 1)]
+    who = j.set_index("id")
+    return pd.DataFrame({
+        "year": test.year, "rank": test["rank"], "name": test.id.map(who["name"]),
+        "parent_hc": test.id.map(who.parent_hc), "p": test.model, "reached": test.label,
+        "sc_year": test.id.map(who.sc_appointed.dt.year),
+    })
 
 
 def current_pool():
@@ -197,13 +211,15 @@ def main(today=None):
     f = snapshot(cur, bench, t)
 
     scores, report = cur.copy(), {"models": {}}
-    changed = {}
+    changed, params, past = {}, {}, []
     for kind, prefix in KINDS.items():
         report["models"][kind] = {}
         for label in HORIZONS:
             last = EVER_LAST_TRAIN if label == "ever" else LAST_SNAPSHOT
             fitted = fit(p[p.year <= last], label, kind=kind)
-            result, correct = backtest(p, label, kind)
+            result, correct, test = backtest(p, label, kind)
+            if label != "y1":
+                past.append(picks(test, j).assign(kind=kind, horizon=label))
             scores[f"{prefix}_{label}"] = correct(predict(fitted, f))
             report["models"][kind][label] = result
             if kind == "statistical":
@@ -213,6 +229,11 @@ def main(today=None):
                 # Exact: log-odds = this shared starting point + the judge's factor terms.
                 result["start"] = float((logit(scores[f"{prefix}_{label}"]) - c.sum(axis=1)).median())
                 changed[label] = scenarios(fitted, correct, cur, bench, f, t)
+                scaler, fitted_model, _ = fitted  # enough to score a hypothetical judge in the app
+                params[label] = {"mean": scaler.mean_.tolist(), "scale": scaler.scale_.tolist(),
+                                 "coef": fitted_model.coef_[0].tolist(),
+                                 "intercept": float(fitted_model.intercept_[0]),
+                                 "slope": correct.slope, "const": correct.const}
             c.insert(0, "name", cur["name"])
             c.to_csv(DATA / f"factors_{kind}_{label}.csv", index=False)
         # The horizons are fitted separately; keep the obvious ordering.
@@ -229,6 +250,8 @@ def main(today=None):
         rows.append(both.assign(name=cur.loc[both.index, "name"], scenario=what))
     pd.concat(rows).to_csv(DATA / "scenarios.csv", index=False)
     paths.main(j, stints, p)
+    (DATA / "model_params.json").write_text(json.dumps(params))
+    pd.concat(past).to_csv(DATA / "backtest_picks.csv", index=False)
     scores.sort_values("p_y2", ascending=False).to_csv(DATA / "scores.csv", index=False)
     report.update(scored_on=str(t.date()), training_rows=int(len(p)),
                   sc_vacancies=max(0, sanctioned_strength(t) - len(bench_at(bench, t))))

@@ -192,3 +192,51 @@ def test_paper_numbers_match_the_results():  # SPEC 17
     for row in r["courts"]["rows"]:
         assert f"| {row['court']} | {row['k']}/{row['n']} |" in text
         assert 0 <= row["rate_lo"] <= row["rate"] + 1e-9 <= row["rate_hi"] + 1e-9 <= 1.01
+
+
+@pytest.fixture(scope="module")
+def ahead():
+    from tracker import outlook
+    report = json.loads((common.DATA / "model_report.json").read_text())
+    scores = pd.read_csv(common.DATA / "scores.csv").set_index("name")
+    return (outlook, *outlook.load(), pd.Timestamp(report["scored_on"]), scores)
+
+
+def test_scoring_today_again_gives_the_published_chances(ahead):  # SPEC 19
+    outlook, params, pool, bench, now, scores = ahead
+    f = outlook.features(pool, bench, now, now)
+    got = outlook.score(params, f).set_index(pool.loc[f.index, "name"])
+    for h in outlook.HORIZONS:
+        assert got[h].to_numpy() == pytest.approx(scores.loc[got.index, f"p_{h}"].to_numpy(), abs=1e-6)
+
+
+def test_scenarios_change_only_what_they_say(ahead):  # SPEC 19
+    outlook, params, pool, bench, now, scores = ahead
+    name = scores[scores.cj_since.isna() & (scores.yrs_left > 3)].index[0]
+    plain = outlook.estimate(params, pool, bench, name, now, now)
+    assert outlook.estimate(params, pool, bench, name, now, now, chief_from=now + pd.DateOffset(years=1)) == plain
+    assert outlook.estimate(params, pool, bench, name, now, now, chief_from=now)["ever"] > plain["ever"]
+    assert outlook.estimate(params, pool, bench, name, now + pd.DateOffset(years=40), now) is None
+    path = outlook.trajectory(params, pool, bench, name, now)
+    assert path.date.iloc[-1] < pd.Timestamp(scores.loc[name, "retires"])
+
+
+def test_seat_forecast_names_only_judges_still_serving(ahead):  # SPEC 18
+    outlook, params, pool, bench, now, _ = ahead
+    seats = outlook.forecast(params, pool, bench, now)
+    assert [s["date"] for s in seats] == sorted(s["date"] for s in seats)
+    assert len({s["in_turn"] for s in seats}) == len(seats)  # nobody is given two seats
+    retires = pool.set_index("name").retires
+    for s in seats:
+        assert (retires[s["top"]["name"]] > s["date"]).all()
+        assert s["top"].p.is_monotonic_decreasing
+        assert s["same_court"] is None or s["same_court"]["parent_hc"] == s["parent_hc"]
+
+
+def test_time_machine_picks_are_ranked_and_complete():  # SPEC 20
+    q = pd.read_csv(common.DATA / "backtest_picks.csv")
+    for _, g in q.groupby(["kind", "horizon", "year"]):
+        assert g["rank"].is_unique and set(range(1, 21)) <= set(g["rank"])
+        assert ((g["rank"] <= 20) | (g.reached == 1)).all()
+        assert g[g.reached == 1].sc_year.notna().all()
+        assert (g[g.reached == 1].sc_year >= g[g.reached == 1].year).all()

@@ -10,6 +10,17 @@ npm start
 
 The app opens on http://localhost:3005.
 
+| Page | What is there |
+|------|---------------|
+| Home | Find a judge, leading candidates, the Supreme Court at a glance |
+| Judges | Full list, two-judge comparison, your watchlist |
+| Look ahead | Seat-by-seat forecast, the collegium |
+| Patterns | Career paths and High Court representation |
+| Track record | Time machine over past years, how the model is tested |
+
+A judge's profile explains the estimate, runs what-if scenarios and downloads as one page. The forecast and
+scenarios are untested uses of the model; treat them as exploration.
+
 ## Hosting on Streamlit Community Cloud
 
 Point the app at this repository, the branch you want and `app.py`. No secrets are needed. The first visit

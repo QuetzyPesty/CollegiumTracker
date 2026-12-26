@@ -11,6 +11,7 @@ Python 3, pandas, scikit-learn, Streamlit. Personal, non-commercial use (the his
 - `tracker/history.py`: past judges (TCPD) linked to Supreme Court appointments (Wikipedia).
 - `tracker/features.py`: one feature function shared by training and scoring.
 - `tracker/model.py`: two model kinds, backtest, per-judge factors.
+- `tracker/outlook.py`: future dates, what-if scenarios and the seat forecast (statistical model only).
 - `tracker/paths.py`: head-counts of past careers; writes `data/paths.json`.
 - `tracker/judgments.py`: judgment counts; shown in the app, not used by the models.
 - `tracker/chiefs.py`: every High Court Chief Justice (Wikipedia), used to fill gaps in the biographies.
